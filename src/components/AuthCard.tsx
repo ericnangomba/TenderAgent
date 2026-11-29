@@ -12,6 +12,10 @@ interface Props {
   onAuthChange: (auth: AuthState) => void;
   /** Start on the signup form (e.g. landing "Create account" emphasis). */
   initialMode?: 'login' | 'signup';
+  /** Server reports the reset journey on via /api/health; only then is the link shown. */
+  passwordResetAvailable?: boolean;
+  /** Opens the reset-request screen. */
+  onForgotPassword?: () => void;
 }
 
 /**
@@ -19,7 +23,7 @@ interface Props {
  * dashboard itself only renders for signed-in workspaces. Light-only styling:
  * the theme toggle was removed per product direction.
  */
-export const AuthCard: React.FC<Props> = ({ onAuthChange, initialMode = 'login' }) => {
+export const AuthCard: React.FC<Props> = ({ onAuthChange, initialMode = 'login', passwordResetAvailable = false, onForgotPassword }) => {
   const [mode, setMode] = useState<'login' | 'signup'>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -156,6 +160,11 @@ export const AuthCard: React.FC<Props> = ({ onAuthChange, initialMode = 'login' 
         <div>
           <label className={label}>Password</label>
           <input className={input} type="password" required minLength={10} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 10 characters" />
+          {mode === 'login' && passwordResetAvailable && onForgotPassword && (
+            <button type="button" onClick={onForgotPassword} className="mt-1.5 text-xs text-emerald-800 hover:text-emerald-900 font-medium">
+              Forgot password?
+            </button>
+          )}
         </div>
 
         {error && (
