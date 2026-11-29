@@ -1,5 +1,6 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import {startShellVersionCheck} from './lib/appVersion';
 import './index.css';
 
 // Register PWA Service Worker for offline mobile app experience
@@ -35,3 +36,7 @@ if ('serviceWorker' in navigator) {
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
+
+// Bundle-only deploys don't change sw.js, so the SW-update prompt can't catch
+// them: detect a stale shell by version marker and reuse the same prompt.
+startShellVersionCheck();
