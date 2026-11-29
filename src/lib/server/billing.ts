@@ -10,6 +10,8 @@ import { applyBillingEvent } from './entitlement';
 
 export interface BillingProvider {
   name: string;
+  /** Provider-specific webhook signature header (Paystack sends x-paystack-signature). */
+  signatureHeaderName: string;
   /** Verifies the raw request body and returns the normalized event, or null on bad signature/payload. */
   verifyAndNormalize(rawBody: Buffer, signatureHeader: string | undefined): NormalizedBillingEvent | null;
 }
@@ -21,6 +23,7 @@ const VALID_TYPES = new Set([
 
 export class MockBillingProvider implements BillingProvider {
   name = 'mock';
+  signatureHeaderName = 'x-billing-signature';
   constructor(private secret: string) {}
 
   static sign(secret: string, rawBody: Buffer | string): string {
@@ -63,7 +66,15 @@ export class MockBillingProvider implements BillingProvider {
  */
 export class PaystackBillingProvider implements BillingProvider {
   name = 'paystack';
-  constructor(private secret: string, private planCode: string) {}
+  signatureHeaderName = 'x-paystack-signature';
+  constructor(
+    private secret: string,
+    private planCode: string,
+    /** Expected subscription price in ZAR cents, checked on verification. */
+    private expectedAmountCents?: number,
+    /** Injectable for deterministic tests; defaults to global fetch. */
+    private fetchImpl: typeof fetch = fetch,
+  ) {}
 
   static sign(secret: string, rawBody: Buffer | string): string {
     return createHmac('sha512', secret).update(rawBody).digest('hex');
@@ -87,8 +98,12 @@ export class PaystackBillingProvider implements BillingProvider {
       // Only events for our subscription plan; one-time charges or other
       // products are not subscription lifecycle signals for us.
       const plan = d.plan?.plan_code || d.plan_code || d.subscription?.plan?.plan_code;
+      // subscription.create carries NO proof of payment and is therefore never
+      // an activation signal here: per Paystack's subscription docs the first
+      // paid charge emits charge.success alongside it, and only a financially
+      // validated charge.success may activate or renew.
+      if (event === 'subscription.create') return null;
       const typeMap: Record<string, string> = {
-        'subscription.create': 'subscription.activated',
         'charge.success': 'subscription.renewed',
         'invoice.payment_failed': 'subscription.payment_failed',
         'subscription.not_renewing': 'subscription.cancellation_scheduled',
@@ -96,7 +111,13 @@ export class PaystackBillingProvider implements BillingProvider {
       };
       const type = typeMap[event];
       if (!type) return null;
-      if (event === 'charge.success' && plan && this.planCode && plan !== this.planCode) return null;
+      if (event === 'charge.success') {
+        if (plan && this.planCode && plan !== this.planCode) return null;
+        // Financial validation: only a charge for the exact expected amount in
+        // ZAR counts. Missing or mismatched figures are rejected, not guessed.
+        if (this.expectedAmountCents === undefined || d.amount !== this.expectedAmountCents) return null;
+        if (d.currency !== 'ZAR') return null;
+      }
       const ref = d.subscription_code || d.subscription?.subscription_code || d.reference;
       const idSeed = d.id ?? d.subscription_code ?? d.reference ?? d.customer?.customer_code;
       if (idSeed === undefined || idSeed === null) return null;
@@ -117,17 +138,48 @@ export class PaystackBillingProvider implements BillingProvider {
   /** Start a hosted checkout for the configured plan. Called only from the
    *  config-gated /billing/subscribe route; the tenant binding travels in
    *  metadata so the webhook activates the right account. */
-  async initializeTransaction(email: string, tenantId: string, userId: string): Promise<{ authorization_url: string; reference: string }> {
+  async initializeTransaction(email: string, tenantId: string, userId: string, callbackUrl?: string): Promise<{ authorization_url: string; reference: string }> {
     const res = await fetch('https://api.paystack.co/transaction/initialize', {
       method: 'POST',
       headers: { Authorization: `Bearer ${this.secret}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, plan: this.planCode, metadata: { tenantId, userId } }),
+      body: JSON.stringify({
+        email,
+        plan: this.planCode,
+        metadata: { tenantId, userId },
+        // Return the customer to the app after the hosted checkout; without
+        // this Paystack falls back to the dashboard-set URL or none.
+        ...(callbackUrl ? { callback_url: callbackUrl } : {}),
+      }),
     });
     const body = await res.json().catch(() => null);
     if (!res.ok || !body?.status || !body?.data?.authorization_url || !body?.data?.reference) {
       throw new Error(`paystack initialize failed: HTTP ${res.status}`);
     }
     return { authorization_url: body.data.authorization_url, reference: body.data.reference };
+  }
+
+  /**
+   * Server-owned transaction status check (Paystack GET /transaction/verify).
+   * READ-ONLY: never mutates entitlement - only the signed webhook activates
+   * a plan. 'paid' requires an actual successful payment bound to THIS
+   * tenant/user with the expected amount, currency and plan; anything else
+   * (failed, abandoned, another customer's reference, forged return URL)
+   * is 'unpaid'. Field names follow Paystack's verify API docs.
+   */
+  async verifyTransaction(reference: string, tenantId: string, userId: string): Promise<{ paid: boolean; reason: string }> {
+    const res = await this.fetchImpl(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
+      headers: { Authorization: `Bearer ${this.secret}` },
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body?.status || !body?.data) return { paid: false, reason: 'not_found' };
+    const d = body.data;
+    if (d.status !== 'success') return { paid: false, reason: 'unpaid' };
+    if (d.metadata?.tenantId !== tenantId || d.metadata?.userId !== userId) return { paid: false, reason: 'tenant_mismatch' };
+    if (this.expectedAmountCents !== undefined && d.amount !== this.expectedAmountCents) return { paid: false, reason: 'amount_mismatch' };
+    if (d.currency !== 'ZAR') return { paid: false, reason: 'currency_mismatch' };
+    const plan = d.plan || d.plan_object?.plan_code;
+    if (this.planCode && plan !== this.planCode) return { paid: false, reason: 'plan_mismatch' };
+    return { paid: true, reason: 'ok' };
   }
 }
 
@@ -146,7 +198,7 @@ export function createWebhookRouter(providers: BillingProvider[], repos: Foundat
         res.status(404).json({ success: false, error: 'unknown_provider' });
         return;
       }
-      const signature = req.headers['x-billing-signature'];
+      const signature = req.headers[provider.signatureHeaderName];
       const evt = provider.verifyAndNormalize(
         req.body as Buffer,
         Array.isArray(signature) ? signature[0] : signature,
@@ -180,8 +232,42 @@ export function createWebhookRouter(providers: BillingProvider[], repos: Foundat
 import type { FoundationConfig } from './config';
 import { hashToken, SESSION_COOKIE, parseCookies } from './auth';
 
-export function createBillingApiRouter(config: FoundationConfig, repos: FoundationRepos): Router {
+export function createBillingApiRouter(config: FoundationConfig, repos: FoundationRepos, fetchImpl?: typeof fetch): Router {
   const router = Router();
+
+  // Server-owned payment status for the post-checkout return. Read-only:
+  // confirms whether a real payment exists for THIS user; it never activates.
+  router.get('/verify', async (req, res) => {
+    try {
+      const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+      const session = token ? await repos.sessions.getByTokenHash(hashToken(token)) : null;
+      if (!session || session.pendingMfa || session.expiresAt.getTime() <= Date.now()) {
+        res.status(401).json({ success: false, error: 'authentication_required' });
+        return;
+      }
+      const user = await repos.users.getById(session.userId);
+      if (!user) {
+        res.status(401).json({ success: false, error: 'authentication_required' });
+        return;
+      }
+      if (!config.paystackSecretKey || !config.paystackPlanCode) {
+        res.status(503).json({ success: false, error: 'payments_not_configured' });
+        return;
+      }
+      const reference = typeof req.query.reference === 'string' ? req.query.reference : '';
+      if (!reference) {
+        res.status(400).json({ success: false, error: 'reference_required' });
+        return;
+      }
+      const plan = config.plans.find((p) => p.id === 'standard_monthly');
+      const provider = new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode, plan?.priceCentsZAR, fetchImpl);
+      const result = await provider.verifyTransaction(reference, user.tenantId, user.id);
+      res.json({ success: true, status: result.paid ? 'paid' : 'unpaid' });
+    } catch {
+      res.status(502).json({ success: false, error: 'verification_unavailable' });
+    }
+  });
+
   router.post('/subscribe', async (req, res) => {
     try {
       const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
@@ -205,7 +291,8 @@ export function createBillingApiRouter(config: FoundationConfig, repos: Foundati
         return;
       }
       const provider = new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode);
-      const checkout = await provider.initializeTransaction(user.email, user.tenantId, user.id);
+      const callbackUrl = config.publicOrigin ? `${config.publicOrigin}/?billing=return` : undefined;
+      const checkout = await provider.initializeTransaction(user.email, user.tenantId, user.id, callbackUrl);
       res.json({ success: true, authorization_url: checkout.authorization_url, reference: checkout.reference });
     } catch (err: any) {
       res.status(502).json({ success: false, error: 'payments_init_failed' });

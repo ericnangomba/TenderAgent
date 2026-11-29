@@ -25,10 +25,10 @@ export interface TestApp {
   tenderStore: Map<string, any>;
 }
 
-export async function startTestApp(configOverrides: Partial<FoundationConfig> = {}, eraseEphemeral?: (tenantId: string) => void, requestLeaseMs?: number): Promise<TestApp> {
+export async function startTestApp(configOverrides: Partial<FoundationConfig> = {}, eraseEphemeral?: (tenantId: string) => void, requestLeaseMs?: number, fetchImpl?: typeof fetch, providers?: import('../src/lib/server/billing').BillingProvider[]): Promise<TestApp> {
   const config = testConfig(configOverrides);
   const repos = createMemoryRepos();
-  const foundation = createFoundation({ config, repos, providers: [new MockBillingProvider(TEST_SECRET)], eraseEphemeral, requestLeaseMs });
+  const foundation = createFoundation({ config, repos, providers: providers ?? [new MockBillingProvider(TEST_SECRET)], eraseEphemeral, requestLeaseMs, fetchImpl });
 
   const app = express();
   // Same mount order as server.ts: reconciliation gate first, health exempt.

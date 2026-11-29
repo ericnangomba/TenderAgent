@@ -100,7 +100,10 @@ const GUARDED_ROUTES: Array<{ method: string; path: string; action: GatedAction 
 function defaultBillingProviders(config: FoundationConfig): BillingProvider[] {
   // Real provider first: when a Paystack secret is configured its webhook is
   // the only billing source; the mock stays a development tool.
-  if (config.paystackSecretKey) return [new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode)];
+  if (config.paystackSecretKey) {
+    const expectedAmount = config.plans.find((p) => p.id === 'standard_monthly')?.priceCentsZAR;
+    return [new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode, expectedAmount)];
+  }
   if (config.mockBillingSecret) return [new MockBillingProvider(config.mockBillingSecret)];
   if (process.env.NODE_ENV === 'production') {
     console.warn('[foundation] No billing webhook secret configured - mock billing provider DISABLED in production.');
@@ -112,6 +115,8 @@ function defaultBillingProviders(config: FoundationConfig): BillingProvider[] {
 }
 
 export interface FoundationOptions {
+  /** Injectable fetch for provider API calls (tests); defaults to global fetch. */
+  fetchImpl?: typeof fetch;
   config?: FoundationConfig;
   repos?: FoundationRepos;
   providers?: BillingProvider[];
@@ -450,6 +455,9 @@ export function createFoundation(options: FoundationOptions = {}): Foundation {
         beta: { redeemAvailable: Boolean(repos.beta && config.betaCampaign && (config.betaCampaign.managed || config.betaCampaign.invites.length > 0) && now >= new Date(config.betaCampaign.startsAt) && now < new Date(config.betaCampaign.endsAt)),
           endsAt: config.betaCampaign?.endsAt || null },
         accountDeletionAvailable: config.accountDeletionEnabled && Boolean(repos.accountDeletion),
+        // Whether card checkout is connected server-side, so the UI can label
+        // the Paystack option honestly before any click (no advertise-then-503).
+        paymentsAvailable: Boolean(config.paystackSecretKey && config.paystackPlanCode),
         tenantId: req.auth.tenantId,
         email: req.auth.email,
         entitlement: ent
@@ -457,8 +465,7 @@ export function createFoundation(options: FoundationOptions = {}): Foundation {
           : { effectiveStatus: 'none' },
         freemium: onFreemium ? { includedAnalyses: FREEMIUM_INCLUDED_ANALYSES, resetsAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString() } : null,
         usage,
-        // Own plan's usage allowances only. No plan catalog or pricing here:
-        // the R250/60/30 figures are provisional config, not a public offer.
+        // Own plan's usage allowances only. No plan catalog or pricing here.
         allowances: plan
           ? { includedAnalyses: ent?.planId === 'test_cohort' ? 20 : plan.includedAnalyses, includedSerpapiLookups: ent?.planId === 'test_cohort' ? 0 : plan.includedSerpapiLookups }
           : null,
@@ -673,7 +680,7 @@ function applyReadyInvariant(app: BidApplication): void {
 
   const router = Router();
   router.use(authRouter);
-  router.use('/billing', createBillingApiRouter(config, repos));
+  router.use('/billing', createBillingApiRouter(config, repos, options.fetchImpl));
   router.use(accountRouter);
   router.use('/applications', applicationsRouter);
 
