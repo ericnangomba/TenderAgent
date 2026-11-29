@@ -315,6 +315,10 @@ export function createPostgresRepos(pool: PoolLike, tenantConstraintsReady = fal
         const r = rows[0];
         return r ? { id: r.id, tenantId: r.tenant_id, email: r.email, passwordHash: r.password_hash, createdAt: asDate(r.created_at) } : null;
       },
+      async updatePasswordHash(userId: string, passwordHash: string) {
+        const r = await pool.query('UPDATE foundation_users SET password_hash = $2 WHERE id = $1', [userId, passwordHash]);
+        return (r.rowCount ?? 0) === 1;
+      },
     },
     mfa: {
       async get(userId) {
@@ -382,6 +386,10 @@ export function createPostgresRepos(pool: PoolLike, tenantConstraintsReady = fal
       },
       async pruneExpired(now: Date) {
         const r = await pool.query('DELETE FROM foundation_sessions WHERE expires_at < $1', [now]);
+        return r.rowCount ?? 0;
+      },
+      async deleteForUser(userId: string) {
+        const r = await pool.query('DELETE FROM foundation_sessions WHERE user_id = $1', [userId]);
         return r.rowCount ?? 0;
       },
     },
