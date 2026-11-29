@@ -128,9 +128,9 @@ export const StandardReviewDialog: React.FC<StandardDialogProps> = ({ isDarkMode
       {state === 'not_configured' ? (
         <>
           <p className={`${bodyCls(isDarkMode)} mb-3`}>
-            Card checkout isn't switched on yet. The quickest way to get Standard is WhatsApp: tap below and a
-            ready-made message opens in your WhatsApp. You check it and send it yourself - nothing is sent
-            automatically.
+            Card checkout isn't switched on yet, so you can't start Standard right now. Tap below and a
+            ready-made message opens in your WhatsApp - we'll note your interest and tell you as soon as
+            checkout is available. You check it and send it yourself - nothing is sent automatically.
           </p>
           <WhatsAppBlock isDarkMode={isDarkMode} plan="standard" />
         </>
