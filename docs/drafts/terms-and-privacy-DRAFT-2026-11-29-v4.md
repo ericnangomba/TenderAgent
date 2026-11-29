@@ -21,7 +21,7 @@ You can cancel at any time in either of these ways:
 
 Cancelling stops future charges. Your paid access continues until the end of the paid billing period, and your account then returns to the free 3-analyses tier.
 
-Refunds: South African law gives you a cooling-off right on online service agreements: if you have not used TenderAgent within 7 days of first subscribing, you may cancel for a full refund, paid within 30 days (section 44 of the Electronic Communications and Transactions Act 25 of 2002). Once you have used the service within those 7 days, this cooling-off right falls away (section 42(2)(d) of the same Act). After that, amounts already paid for the current billing period [are not refunded - Eric's decision; this is a policy choice within the legal baseline, not a legal requirement].
+Refunds: South African law gives you a cooling-off right on online service agreements: if you have not used TenderAgent within 7 days of first subscribing, you may cancel for a full refund, paid within 30 days (section 44 of the Electronic Communications and Transactions Act 25 of 2002). [Whether this cooling-off right still applies once you have run an analysis within those 7 days depends on an unsettled interpretation of section 42(2)(d) of the same Act - legal review before publication is recommended; the conservative option is to honour the 7-day cooling-off even after use, which is Eric's discretionary policy choice, not a legal requirement.] After that, amounts already paid for the current billing period [are not refunded - Eric's decision; this is a policy choice within the legal baseline, not a legal requirement].
 
 ## 5. What we store
 - Your sign-in email and a hashed password. Passwords are never stored in readable form.
