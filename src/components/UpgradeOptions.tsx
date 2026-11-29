@@ -47,7 +47,7 @@ export const UpgradeRequestDialog: React.FC<UpgradeRequestDialogProps> = ({ isDa
           </button>
         </div>
         <p className={`text-xs leading-relaxed mb-3 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-          Upgrades can't be switched on inside the app yet. Copy these details and send them to the person who gave you access to TenderAgent - they will set the plan up with you.
+          Upgrades can't be switched on inside the app yet. Copy these details and send them to the person who gave you access to TenderAgent - they can confirm the exact terms and timing with you.
         </p>
         <pre className={`whitespace-pre-wrap rounded-xl p-3 text-xs font-mono mb-3 ${isDarkMode ? 'bg-slate-950 text-slate-300' : 'bg-slate-50 text-slate-700'}`}>{requestText}</pre>
         <div className="flex items-center gap-2">
