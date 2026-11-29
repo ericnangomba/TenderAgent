@@ -47,7 +47,11 @@ export async function mountPasswordReset(
   if (!config.publicOrigin) {
     throw new Error('PASSWORD_RESET_ENABLED requires PUBLIC_ORIGIN: reset links must point at the public site.');
   }
-  const sender = createEmailSender({ provider: process.env.EMAIL_PROVIDER });
+  const sender = createEmailSender({
+    provider: process.env.EMAIL_PROVIDER,
+    resendApiKey: process.env.RESEND_API_KEY,
+    emailFrom: process.env.EMAIL_FROM,
+  });
   // A mounted journey on a non-delivering sender would advertise recovery
   // that only logs its links. Refuse to mount. The escape hatch is explicit
   // and fixture/testing-only; it must never be set in production.
