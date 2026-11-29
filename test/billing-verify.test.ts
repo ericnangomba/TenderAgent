@@ -194,3 +194,45 @@ test('paymentsAvailable: /api/account reflects server config honestly', async ()
     assert.equal(d.account.paymentsAvailable, false);
   } finally { await stopTestApp(noCfg); }
 });
+
+test('webhook HTTP (paystack): subscription.create alone cannot activate; only a financially valid charge.success does', async () => {
+  const { PaystackBillingProvider } = await import('../src/lib/server/billing');
+  const SECRET = 'sk_test_synthetic';
+  const provider = new PaystackBillingProvider(SECRET, 'PLN_synthetic', 25000);
+  const app = await startTestApp(CFG, undefined, undefined, undefined, [provider]);
+  try {
+    const { tenantId } = await signup(app.baseUrl, 'hook-ps@example.invalid');
+    const post = async (payload: object) => {
+      const body = JSON.stringify(payload);
+      const res = await fetch(`${app.baseUrl}/api/billing/webhook/paystack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-paystack-signature': PaystackBillingProvider.sign(SECRET, body) },
+        body,
+      });
+      return res.json();
+    };
+    // 1. subscription.create alone: acked-or-rejected but never applied, no activation.
+    await post({ event: 'subscription.create', data: { subscription_code: 'SUB_hook', metadata: { tenantId } } });
+    let ent = await app.foundation.repos.entitlements.get(tenantId);
+    assert.ok(!ent || ent.status !== 'active', 'subscription.create must not activate');
+
+    // 2. charge.success with wrong amount: rejected, still no activation.
+    const wrongAmount = await post({ event: 'charge.success', data: { id: 111, amount: 100, currency: 'ZAR', plan: { plan_code: 'PLN_synthetic' }, subscription_code: 'SUB_hook', metadata: { tenantId } } });
+    assert.notEqual(wrongAmount.applied, true);
+    ent = await app.foundation.repos.entitlements.get(tenantId);
+    assert.ok(!ent || ent.status !== 'active', 'wrong-amount charge must not activate');
+
+    // 3. Full-match charge.success: activates.
+    const ok = await post({ event: 'charge.success', data: { id: 112, amount: 25000, currency: 'ZAR', plan: { plan_code: 'PLN_synthetic' }, subscription_code: 'SUB_hook', metadata: { tenantId }, paid_at: new Date().toISOString() } });
+    assert.equal(ok.applied, true);
+    ent = await app.foundation.repos.entitlements.get(tenantId);
+    assert.equal(ent!.status, 'active');
+
+    // 4. Forged signature: 401, nothing changes.
+    const body = JSON.stringify({ event: 'charge.success', data: { id: 113, amount: 25000, currency: 'ZAR', plan: { plan_code: 'PLN_synthetic' }, subscription_code: 'SUB_hook', metadata: { tenantId } } });
+    const forged = await fetch(`${app.baseUrl}/api/billing/webhook/paystack`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-paystack-signature': PaystackBillingProvider.sign('wrong-secret', body) }, body,
+    });
+    assert.equal(forged.status, 401);
+  } finally { await stopTestApp(app); }
+});
