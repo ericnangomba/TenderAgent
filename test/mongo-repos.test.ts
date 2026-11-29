@@ -46,6 +46,21 @@ test('sessions round-trip and delete', async () => {
   assert.equal(await repos.sessions.getByTokenHash('th-1'), null);
 });
 
+test('updatePasswordHash flips the hash; deleteForUser revokes only that user', async () => {
+  assert.equal(await repos.users.updatePasswordHash('mu-1', 'new-hash'), true);
+  assert.equal(await repos.users.updatePasswordHash('no-such-user', 'new-hash'), false);
+  assert.equal((await repos.users.getById('mu-1'))?.passwordHash, 'new-hash');
+
+  const mk = (id: string, userId: string, tokenHash: string) => ({ id, userId, tenantId: 'mt-1', tokenHash, expiresAt: new Date('2030-01-01'), createdAt: NOW });
+  await repos.sessions.create(mk('ms-d1', 'mu-1', 'th-d1'));
+  await repos.sessions.create(mk('ms-d2', 'mu-1', 'th-d2'));
+  await repos.sessions.create(mk('ms-d3', 'mu-other', 'th-d3'));
+  assert.equal(await repos.sessions.deleteForUser('mu-1'), 2);
+  assert.equal(await repos.sessions.getByTokenHash('th-d1'), null);
+  assert.equal(await repos.sessions.getByTokenHash('th-d2'), null);
+  assert.ok(await repos.sessions.getByTokenHash('th-d3'), 'other user sessions untouched');
+});
+
 test('billing event idempotency uses the database unique key', async () => {
   const e = {
     eventId: 'mevt-1', provider: 'mock', type: 'subscription.activated' as const,
