@@ -28,12 +28,15 @@ function okLlmResponse() {
   }), { status: 200, headers: { 'Content-Type': 'application/json' } });
 }
 
+const OPERATOR_ID = 'user_operator_1';
+
 function withEnv(fn: () => Promise<void> | void) {
   return async () => {
     const saved = {
       FREELLMAPI_BASE_URL: process.env.FREELLMAPI_BASE_URL,
       FREELLMAPI_API_KEY: process.env.FREELLMAPI_API_KEY,
       FREELLMAPI_MODEL: process.env.FREELLMAPI_MODEL,
+      FREELLMAPI_OPERATOR_USER_IDS: process.env.FREELLMAPI_OPERATOR_USER_IDS,
     };
     try {
       await fn();
@@ -46,23 +49,41 @@ function withEnv(fn: () => Promise<void> | void) {
   };
 }
 
-test('resolve: freellmapi-auto is selectable only when operator env is set', withEnv(() => {
+test('resolve: freellmapi-auto fails closed on gateway env AND operator scope', withEnv(() => {
+  // Nothing set: not selectable by anyone.
   delete process.env.FREELLMAPI_BASE_URL;
   delete process.env.FREELLMAPI_API_KEY;
-  assert.deepEqual(resolveServerLlmConfig('freellmapi-auto'), {});
+  delete process.env.FREELLMAPI_OPERATOR_USER_IDS;
+  assert.deepEqual(resolveServerLlmConfig('freellmapi-auto', { userId: OPERATOR_ID }), {});
 
+  // Gateway configured but NO operator allowlist: still nobody - a configured
+  // gateway alone must never widen access to customer tenants.
   process.env.FREELLMAPI_BASE_URL = GW_URL;
   process.env.FREELLMAPI_API_KEY = GW_KEY;
+  assert.deepEqual(resolveServerLlmConfig('freellmapi-auto', { userId: OPERATOR_ID }), {});
+  assert.deepEqual(resolveServerLlmConfig('freellmapi-auto', { userId: 'user_customer_9' }), {});
+
+  // Allowlist set: only the listed operator resolves; customers and
+  // anonymous callers fall back to the server default.
+  process.env.FREELLMAPI_OPERATOR_USER_IDS = ` ${OPERATOR_ID} , user_operator_2 `;
   delete process.env.FREELLMAPI_MODEL;
-  assert.deepEqual(resolveServerLlmConfig('freellmapi-auto'), { provider: 'freellmapi', modelId: 'auto' });
+  assert.deepEqual(resolveServerLlmConfig('freellmapi-auto', { userId: OPERATOR_ID }), { provider: 'freellmapi', modelId: 'auto' });
+  assert.deepEqual(resolveServerLlmConfig('freellmapi-auto', { userId: 'user_customer_9' }), {});
+  assert.deepEqual(resolveServerLlmConfig('freellmapi-auto', { userId: null }), {});
+  assert.deepEqual(resolveServerLlmConfig('freellmapi-auto'), {});
 
   process.env.FREELLMAPI_MODEL = 'gemini-3.6-flash:free';
-  assert.deepEqual(resolveServerLlmConfig('freellmapi-auto'), { provider: 'freellmapi', modelId: 'gemini-3.6-flash:free' });
+  assert.deepEqual(resolveServerLlmConfig('freellmapi-auto', { userId: 'user_operator_2' }), { provider: 'freellmapi', modelId: 'gemini-3.6-flash:free' });
+
+  // Gateway envs removed while allowlist stays: closed again.
+  delete process.env.FREELLMAPI_API_KEY;
+  assert.deepEqual(resolveServerLlmConfig('freellmapi-auto', { userId: OPERATOR_ID }), {});
 }));
 
 test('gateway call: key goes only to the configured endpoint, never to logs or other hosts', withEnv(async () => {
   process.env.FREELLMAPI_BASE_URL = GW_URL;
   process.env.FREELLMAPI_API_KEY = GW_KEY;
+  process.env.FREELLMAPI_OPERATOR_USER_IDS = OPERATOR_ID;
   delete process.env.FREELLMAPI_MODEL;
 
   const seen: { url: string; auth: string | null }[] = [];
@@ -75,7 +96,7 @@ test('gateway call: key goes only to the configured endpoint, never to logs or o
     const r = await executeRfpPipeline({
       rawText: SYNTHETIC_TENDER,
       referenceId: 'SYN-2026-101',
-      llmConfig: resolveServerLlmConfig('freellmapi-auto'),
+      llmConfig: resolveServerLlmConfig('freellmapi-auto', { userId: OPERATOR_ID }),
       allowCloudLlm: false,
     });
     assert.match(r.usedModel, /FreeLLMAPI gateway/);
@@ -118,9 +139,38 @@ test('unconfigured gateway: no outbound call at all, policy note recorded, statu
   }
 }));
 
+test('customer-scoped selection never reaches the gateway even when configured', withEnv(async () => {
+  process.env.FREELLMAPI_BASE_URL = GW_URL;
+  process.env.FREELLMAPI_API_KEY = GW_KEY;
+  process.env.FREELLMAPI_OPERATOR_USER_IDS = OPERATOR_ID;
+
+  const seenUrls: string[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: any) => {
+    seenUrls.push(String(url));
+    return okLlmResponse();
+  }) as typeof fetch;
+  try {
+    // A customer tenant resolving the same selection gets {} (server
+    // default), so the pipeline must hit the default local runner path and
+    // never the gateway.
+    const r = await executeRfpPipeline({
+      rawText: SYNTHETIC_TENDER,
+      referenceId: 'SYN-2026-101',
+      llmConfig: resolveServerLlmConfig('freellmapi-auto', { userId: 'user_customer_9' }),
+      allowCloudLlm: false,
+    });
+    assert.ok(!seenUrls.some((u) => u.startsWith(GW_URL)), `customer must never reach the gateway, got ${seenUrls}`);
+    assert.ok(!r.usedModel.includes('FreeLLMAPI'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}));
+
 test('gateway failure: no silent reroute of documents to other external hosts', withEnv(async () => {
   process.env.FREELLMAPI_BASE_URL = GW_URL;
   process.env.FREELLMAPI_API_KEY = GW_KEY;
+  process.env.FREELLMAPI_OPERATOR_USER_IDS = OPERATOR_ID;
 
   const seenUrls: string[] = [];
   const originalFetch = globalThis.fetch;
@@ -132,7 +182,7 @@ test('gateway failure: no silent reroute of documents to other external hosts', 
     const r = await executeRfpPipeline({
       rawText: SYNTHETIC_TENDER,
       referenceId: 'SYN-2026-101',
-      llmConfig: resolveServerLlmConfig('freellmapi-auto'),
+      llmConfig: resolveServerLlmConfig('freellmapi-auto', { userId: OPERATOR_ID }),
       allowCloudLlm: false, // no paid cloud: failover must land on statutory, nowhere else
     });
     for (const u of seenUrls) {
