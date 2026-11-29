@@ -83,6 +83,20 @@ export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange
       .catch(() => setInfo(null));
   }, [auth, accessInfo]);
 
+  const [subscribeBusy, setSubscribeBusy] = useState(false);
+  const [subscribeError, setSubscribeError] = useState<string | null>(null);
+
+  const startSubscribe = async () => {
+    setSubscribeBusy(true); setSubscribeError(null);
+    try {
+      const res = await fetch('/api/billing/subscribe', { method: 'POST' });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.authorization_url) { window.location.href = data.authorization_url; return; }
+      setSubscribeError(data?.error === 'already_subscribed' ? 'This account already has an active subscription.' : 'Could not start the secure checkout. Please try again.');
+    } catch { setSubscribeError('Could not reach the server. Please try again.'); }
+    finally { setSubscribeBusy(false); }
+  };
+
   const logout = async () => {
     setLogoutError(null);
     // The server session must end first: a failed or aborted request leaves
@@ -295,7 +309,17 @@ export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange
             Access ends {new Date(info.entitlement.currentPeriodEnd).toLocaleString('en-ZA', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' })}
           </p>
         )}
-        <p className="text-xs mt-3 text-slate-500">Real payments are not connected. No card is collected and no paid subscription starts.</p>
+        {info?.paymentsAvailable ? (status === 'active' || status === 'past_due' ? null : (
+          <div className="mt-3">
+            <button onClick={startSubscribe} disabled={subscribeBusy} className="rounded-lg bg-emerald-800 px-4 py-2 text-sm font-medium text-white disabled:opacity-60">
+              {subscribeBusy ? 'Starting secure checkout...' : 'Subscribe with Paystack'}
+            </button>
+            <p className="text-xs mt-2 text-slate-500">You review the plan and price on Paystack's secure checkout before anything is charged.</p>
+            {subscribeError && <p className="text-xs mt-2 text-red-500">{subscribeError}</p>}
+          </div>
+        )) : (
+          <p className="text-xs mt-3 text-slate-500">Real payments are not connected. No card is collected and no paid subscription starts.</p>
+        )}
         {(info?.freemium || info?.entitlement?.planId === 'test_cohort') && <p className="text-xs mt-2 text-slate-500">Public or synthetic documents only. No paid searches. The exact analysis engine the server used is shown on every result. Check the source tender before relying on results.</p>}
         {(info?.freemium || info?.allowances) && info && (
           <div className={`mt-4 pt-4 border-t ${isDarkMode ? 'border-slate-800' : 'border-slate-100'}`}>
