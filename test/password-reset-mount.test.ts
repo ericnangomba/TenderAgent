@@ -6,6 +6,7 @@ import type { Server } from 'node:http';
 import { mountPasswordReset } from '../src/lib/server/email/mountPasswordReset';
 import { createMemoryRepos } from '../src/lib/server/repos/memory';
 import { hashPassword, verifyPassword } from '../src/lib/server/passwords';
+import { assertSafeConfig, loadConfig } from '../src/lib/server/config';
 import { testConfig } from './helpers';
 
 const ORIGIN = 'https://tenderagent1.netlify.app';
@@ -36,17 +37,25 @@ test('mount gate: disabled config leaves the endpoints unmounted (404)', async (
 });
 
 test('mount gate: enabled + memory store mounts a working flow through the real mount path', async () => {
+  // Fixture escape: the only sender today is the non-delivering log sender,
+  // and mounting on it is refused unless the explicit test opt-in is set.
+  process.env.PASSWORD_RESET_ALLOW_LOG_SENDER = 'true';
   const repos = createMemoryRepos();
   await repos.tenants.create({ id: 't1', companyName: 'Mount Co', createdAt: new Date() });
   await repos.users.create({ id: 'u1', tenantId: 't1', email: 'mount@example.com', passwordHash: await hashPassword('mount-old-pass'), createdAt: new Date() });
 
   const app = express();
   app.use(express.json());
-  const mounted = await mountPasswordReset(
-    app,
-    testConfig({ passwordResetEnabled: true, publicOrigin: ORIGIN, minPasswordLength: 10 }),
-    repos,
-  );
+  let mounted = false;
+  try {
+    mounted = await mountPasswordReset(
+      app,
+      testConfig({ passwordResetEnabled: true, publicOrigin: ORIGIN, minPasswordLength: 10 }),
+      repos,
+    );
+  } finally {
+    delete process.env.PASSWORD_RESET_ALLOW_LOG_SENDER;
+  }
   assert.equal(mounted, true);
   const { server, baseUrl } = await listen(app);
   try {
@@ -80,10 +89,34 @@ test('mount gate: enabled without PUBLIC_ORIGIN refuses loudly', async () => {
   );
 });
 
-test('mount gate: enabled on the mongo store refuses loudly (no reset-token store for that driver)', async () => {
+test('mount gate: enabled with no delivering sender and no fixture escape refuses loudly', async () => {
+  // The guard this whole gate exists for: PASSWORD_RESET_ENABLED with only
+  // the log sender must NOT mount, or /api/health would advertise a recovery
+  // journey whose links never leave the process.
+  delete process.env.PASSWORD_RESET_ALLOW_LOG_SENDER;
   const app = express();
   await assert.rejects(
-    mountPasswordReset(app, testConfig({ passwordResetEnabled: true, publicOrigin: ORIGIN, store: 'mongo' }), createMemoryRepos()),
-    /not supported with STORE=mongo/,
+    mountPasswordReset(app, testConfig({ passwordResetEnabled: true, publicOrigin: ORIGIN }), createMemoryRepos()),
+    /no delivering email sender/,
+  );
+});
+
+test('mount gate: enabled on the mongo store refuses loudly (no reset-token store for that driver)', async () => {
+  process.env.PASSWORD_RESET_ALLOW_LOG_SENDER = 'true';
+  const app = express();
+  try {
+    await assert.rejects(
+      mountPasswordReset(app, testConfig({ passwordResetEnabled: true, publicOrigin: ORIGIN, store: 'mongo' }), createMemoryRepos()),
+      /not supported with STORE=mongo/,
+    );
+  } finally {
+    delete process.env.PASSWORD_RESET_ALLOW_LOG_SENDER;
+  }
+});
+
+test('mount gate: production boot rejects the log-sender escape hatch', () => {
+  assert.throws(
+    () => assertSafeConfig(loadConfig({}), { NODE_ENV: 'production', PASSWORD_RESET_ALLOW_LOG_SENDER: 'true' } as NodeJS.ProcessEnv),
+    /must never be set in production/,
   );
 });
