@@ -11,7 +11,7 @@
 # SameSite=None handling is needed.
 [[redirects]]
   from = "/api/*"
-  to = "https://apphosting.tail1cb332.ts.net/api/:splat"
+  to = "https://apphosting.tail1cb332.ts.net:8443/api/:splat"
   status = 200
   force = true
 
