@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { LogOut, ShieldCheck, Building2, AlertCircle, CheckCircle2, KeyRound, Trash2 } from 'lucide-react';
+import { UpgradeOptions } from './UpgradeOptions';
 import type { WorkspaceAccount } from '../lib/access/workspaceAccess';
 import type { AuthState } from './AuthCard';
 
@@ -322,6 +323,8 @@ export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange
           </div>
         )}
       </div>
+
+      {info?.freemium && <UpgradeOptions isDarkMode={isDarkMode} userId={auth?.userId} />}
 
       <div className={card}>
         <div className="flex items-center gap-2.5 mb-4">
