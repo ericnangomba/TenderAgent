@@ -5,11 +5,14 @@
  * unrecognized EMAIL_PROVIDER means a config mistake, and config mistakes
  * must surface loudly instead of silently dropping verification email.
  *
- * Live provider adapters (Resend, Brevo, ...) plug into createEmailSender
- * later. They will need: a provider account (Eric's signup decision), an API
- * key from server env (never the client), and - for Resend - a verified
- * domain we own.
+ * A Resend adapter exists (resend.ts) but is prepared DISABLED: selecting
+ * EMAIL_PROVIDER=resend requires RESEND_API_KEY and EMAIL_FROM in the server
+ * env and a verified sending domain on the provider account, none of which
+ * are wired in production. Provider account, sending domain, DNS records and
+ * env wiring are Eric's decisions/actions.
  */
+
+import { ResendEmailSender } from './resend';
 
 export interface OutboundEmail {
   to: string;
@@ -54,12 +57,28 @@ export class LogEmailSender implements EmailSender {
 export interface EmailSenderConfig {
   /** EMAIL_PROVIDER env value. Unset or 'log'/'mock' selects the log sender. */
   provider?: string;
+  /** RESEND_API_KEY env value, required only when provider is 'resend'. */
+  resendApiKey?: string;
+  /** EMAIL_FROM env value (verified sender address), required for 'resend'. */
+  emailFrom?: string;
 }
 
 export function createEmailSender(config: EmailSenderConfig): EmailSender {
   const provider = (config.provider ?? 'log').trim().toLowerCase();
   if (provider === 'log' || provider === 'mock' || provider === '') {
     return new LogEmailSender();
+  }
+  if (provider === 'resend') {
+    // Fail closed: a half-configured live provider must surface loudly at
+    // startup instead of silently dropping verification email.
+    if (!config.resendApiKey || !config.resendApiKey.trim()) {
+      throw new Error('EMAIL_PROVIDER=resend requires RESEND_API_KEY in the server env.');
+    }
+    if (!config.emailFrom || !config.emailFrom.trim()) {
+      throw new Error('EMAIL_PROVIDER=resend requires EMAIL_FROM (a verified sender address) in the server env.');
+    }
+    // Lazy require avoided: static import keeps the module graph explicit.
+    return new ResendEmailSender(config.resendApiKey, config.emailFrom);
   }
   throw new Error(
     `EMAIL_PROVIDER=${provider} is not available: no live email provider is configured. ` +
