@@ -53,11 +53,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
-
-// Password reset: mounted only when PASSWORD_RESET_ENABLED=true (gated launch
-// step). The boolean feeds /api/health so the frontend shows its entry points
-// exactly when the endpoints exist.
-const passwordResetMounted = await mountPasswordReset(app, foundation.config, foundation.repos);
 const PORT = Number(process.env.PORT) || 3001;
 
 // Client IPs (used by the auth rate limiter) come from X-Forwarded-For only
@@ -111,6 +106,13 @@ app.use('/api/billing/webhook', foundation.webhookRouter);
 
 // Allow large payloads for PDF ingestion and multi-page documents
 app.use(express.json({ limit: '50mb' }));
+
+// Password reset: mounted only when PASSWORD_RESET_ENABLED=true (gated launch
+// step). The boolean feeds /api/health so the frontend shows its entry points
+// exactly when the endpoints exist. MUST stay after express.json(): mounting
+// earlier leaves its POST handlers without a parsed body (the isolated mount
+// test adds json() itself, so only a browser/fixture check catches the order).
+const passwordResetMounted = await mountPasswordReset(app, foundation.config, foundation.repos);
 
 // Foundation: session resolution, subscription guards (no-op unless AUTH_REQUIRED=true), auth/account routes
 app.use(foundation.originCheckMiddleware);
