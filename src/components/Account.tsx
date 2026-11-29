@@ -396,7 +396,9 @@ export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange
             Access ends {new Date(info.entitlement.currentPeriodEnd).toLocaleString('en-ZA', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' })}
           </p>
         )}
-        <p className="text-xs mt-3 text-slate-500">Real payments are not connected. No card is collected and no paid subscription starts.</p>
+        {info?.paymentsAvailable
+          ? <p className="text-xs mt-3 text-slate-500">Card payments are handled on Paystack's secure page. TenderAgent never sees your card details.</p>
+          : <p className="text-xs mt-3 text-slate-500">Real payments are not connected. No card is collected and no paid subscription starts.</p>}
         {(info?.freemium || info?.entitlement?.planId === 'test_cohort') && <p className="text-xs mt-2 text-slate-500">Public or synthetic documents only. No paid searches. The exact analysis engine the server used is shown on every result. Check the source tender before relying on results.</p>}
         {(info?.freemium || info?.allowances) && info && (
           <div className={`mt-4 pt-4 border-t ${isDarkMode ? 'border-slate-800' : 'border-slate-100'}`}>
