@@ -67,7 +67,14 @@ export class MockBillingProvider implements BillingProvider {
 export class PaystackBillingProvider implements BillingProvider {
   name = 'paystack';
   signatureHeaderName = 'x-paystack-signature';
-  constructor(private secret: string, private planCode: string) {}
+  constructor(
+    private secret: string,
+    private planCode: string,
+    /** Expected subscription price in ZAR cents, checked on verification. */
+    private expectedAmountCents?: number,
+    /** Injectable for deterministic tests; defaults to global fetch. */
+    private fetchImpl: typeof fetch = fetch,
+  ) {}
 
   static sign(secret: string, rawBody: Buffer | string): string {
     return createHmac('sha512', secret).update(rawBody).digest('hex');
@@ -140,6 +147,30 @@ export class PaystackBillingProvider implements BillingProvider {
     }
     return { authorization_url: body.data.authorization_url, reference: body.data.reference };
   }
+
+  /**
+   * Server-owned transaction status check (Paystack GET /transaction/verify).
+   * READ-ONLY: never mutates entitlement - only the signed webhook activates
+   * a plan. 'paid' requires an actual successful payment bound to THIS
+   * tenant/user with the expected amount, currency and plan; anything else
+   * (failed, abandoned, another customer's reference, forged return URL)
+   * is 'unpaid'. Field names follow Paystack's verify API docs.
+   */
+  async verifyTransaction(reference: string, tenantId: string, userId: string): Promise<{ paid: boolean; reason: string }> {
+    const res = await this.fetchImpl(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
+      headers: { Authorization: `Bearer ${this.secret}` },
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body?.status || !body?.data) return { paid: false, reason: 'not_found' };
+    const d = body.data;
+    if (d.status !== 'success') return { paid: false, reason: 'unpaid' };
+    if (d.metadata?.tenantId !== tenantId || d.metadata?.userId !== userId) return { paid: false, reason: 'tenant_mismatch' };
+    if (this.expectedAmountCents !== undefined && d.amount !== this.expectedAmountCents) return { paid: false, reason: 'amount_mismatch' };
+    if (d.currency !== 'ZAR') return { paid: false, reason: 'currency_mismatch' };
+    const plan = d.plan || d.plan_object?.plan_code;
+    if (this.planCode && plan !== this.planCode) return { paid: false, reason: 'plan_mismatch' };
+    return { paid: true, reason: 'ok' };
+  }
 }
 
 /**
@@ -191,8 +222,42 @@ export function createWebhookRouter(providers: BillingProvider[], repos: Foundat
 import type { FoundationConfig } from './config';
 import { hashToken, SESSION_COOKIE, parseCookies } from './auth';
 
-export function createBillingApiRouter(config: FoundationConfig, repos: FoundationRepos): Router {
+export function createBillingApiRouter(config: FoundationConfig, repos: FoundationRepos, fetchImpl?: typeof fetch): Router {
   const router = Router();
+
+  // Server-owned payment status for the post-checkout return. Read-only:
+  // confirms whether a real payment exists for THIS user; it never activates.
+  router.get('/verify', async (req, res) => {
+    try {
+      const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+      const session = token ? await repos.sessions.getByTokenHash(hashToken(token)) : null;
+      if (!session || session.pendingMfa || session.expiresAt.getTime() <= Date.now()) {
+        res.status(401).json({ success: false, error: 'authentication_required' });
+        return;
+      }
+      const user = await repos.users.getById(session.userId);
+      if (!user) {
+        res.status(401).json({ success: false, error: 'authentication_required' });
+        return;
+      }
+      if (!config.paystackSecretKey || !config.paystackPlanCode) {
+        res.status(503).json({ success: false, error: 'payments_not_configured' });
+        return;
+      }
+      const reference = typeof req.query.reference === 'string' ? req.query.reference : '';
+      if (!reference) {
+        res.status(400).json({ success: false, error: 'reference_required' });
+        return;
+      }
+      const plan = config.plans.find((p) => p.id === 'standard_monthly');
+      const provider = new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode, plan?.priceCentsZAR, fetchImpl);
+      const result = await provider.verifyTransaction(reference, user.tenantId, user.id);
+      res.json({ success: true, status: result.paid ? 'paid' : 'unpaid' });
+    } catch {
+      res.status(502).json({ success: false, error: 'verification_unavailable' });
+    }
+  });
+
   router.post('/subscribe', async (req, res) => {
     try {
       const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
