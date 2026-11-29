@@ -114,7 +114,8 @@ export type LLMModelId =
   | 'gemma-2-27b-it'
   | 'llama-3.1-8b-instruct'
   | 'fine-tuned-sa-tender-8b'
-  | 'gemma2-local';
+  | 'gemma2-local'
+  | 'freellmapi-auto';
 
 export type LLMProvider = 
   | 'google-genai' 
@@ -126,7 +127,8 @@ export type LLMProvider =
   | 'llama-3.1-8b' 
   | 'gemma-2-9b'
   | 'gemini'
-  | 'statutory';
+  | 'statutory'
+  | 'freellmapi';
 
 export interface IOpenLlmConfig {
   provider: LLMProvider;
@@ -143,7 +145,7 @@ export interface IPlatformModel {
   id: LLMModelId;
   name: string;
   provider: LLMProvider;
-  baseArchitecture: 'Gemini' | 'Gemma 2' | 'Llama 3.1 8B' | 'Custom LoRA';
+  baseArchitecture: 'Gemini' | 'Gemma 2' | 'Llama 3.1 8B' | 'Custom LoRA' | 'Gateway';
   description: string;
   isOpenWeights: boolean;
   isFineTuned: boolean;
@@ -207,4 +209,3 @@ export interface IFineTuningJob {
   simulated?: boolean;
   completedAt?: string;
 }
-
