@@ -3,11 +3,18 @@ import { ArrowUpCircle, Building2, Users, Copy, Check, X, MessageCircle, CreditC
 
 interface UpgradeOptionsProps {
   isDarkMode: boolean;
+  /** Server-reported: card checkout connected. When false, the Paystack
+   *  option is labelled as not switched on BEFORE any click. */
+  paymentsAvailable: boolean;
 }
 
 interface DialogProps {
   isDarkMode: boolean;
   onClose: () => void;
+}
+
+interface StandardDialogProps extends DialogProps {
+  paymentsAvailable: boolean;
 }
 
 // Canonical WhatsApp composer links (user-initiated only - tapping opens the
@@ -86,8 +93,8 @@ type SubscribeState = 'idle' | 'busy' | 'not_configured' | 'error' | 'session' |
  * operator has not connected Paystack yet, the server says so and the honest
  * fallback is the WhatsApp enquiry.
  */
-export const StandardReviewDialog: React.FC<DialogProps> = ({ isDarkMode, onClose }) => {
-  const [state, setState] = useState<SubscribeState>('idle');
+export const StandardReviewDialog: React.FC<StandardDialogProps> = ({ isDarkMode, onClose, paymentsAvailable }) => {
+  const [state, setState] = useState<SubscribeState>(paymentsAvailable ? 'idle' : 'not_configured');
 
   const subscribe = async () => {
     setState('busy');
@@ -114,8 +121,8 @@ export const StandardReviewDialog: React.FC<DialogProps> = ({ isDarkMode, onClos
           R250 <span className={`text-xs font-normal ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}>/ month, for one company</span>
         </div>
         <p className={`${bodyCls(isDarkMode)} mt-2`}>
-          More analyses and live tender searches every month than the Free plan. The exact monthly limits are
-          confirmed with you before checkout goes live.
+          60 tender analyses and 30 live tender searches every month - far more than the Free plan's
+          3 analyses.
         </p>
       </div>
       {state === 'not_configured' ? (
@@ -181,7 +188,7 @@ export const EnterpriseDialog: React.FC<DialogProps> = ({ isDarkMode, onClose })
  * the operator has connected it); Enterprise stays a WhatsApp enquiry.
  * Unsettled plan terms are stated as such - no invented offers or limits.
  */
-export const UpgradeOptions: React.FC<UpgradeOptionsProps> = ({ isDarkMode }) => {
+export const UpgradeOptions: React.FC<UpgradeOptionsProps> = ({ isDarkMode, paymentsAvailable }) => {
   const [openPlan, setOpenPlan] = useState<'standard' | 'enterprise' | null>(null);
   const card = `rounded-2xl border p-6 ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-sm'}`;
   const planBox = `rounded-xl p-4 border flex flex-col ${isDarkMode ? 'bg-slate-950 border-slate-800' : 'bg-slate-50 border-slate-200'}`;
@@ -207,7 +214,7 @@ export const UpgradeOptions: React.FC<UpgradeOptionsProps> = ({ isDarkMode }) =>
           </div>
           <div className={price}>R250 <span className={`text-xs font-normal ${isDarkMode ? 'text-slate-500' : 'text-slate-400'}`}> / month</span></div>
           <p className={`${body} mt-2`}>
-            For one company. More analyses and live tender searches every month. Pay by card on Paystack's
+            For one company. 60 analyses and 30 live tender searches every month. Pay by card on Paystack's
             secure page - your plan switches on once the payment is confirmed.
           </p>
           <button className={btn} onClick={() => setOpenPlan('standard')}>Review Standard plan</button>
@@ -228,7 +235,7 @@ export const UpgradeOptions: React.FC<UpgradeOptionsProps> = ({ isDarkMode }) =>
       <p className={`${body} mt-4`}>
         Your Free plan stays as it is, with 3 free analyses every month.
       </p>
-      {openPlan === 'standard' && <StandardReviewDialog isDarkMode={isDarkMode} onClose={() => setOpenPlan(null)} />}
+      {openPlan === 'standard' && <StandardReviewDialog isDarkMode={isDarkMode} paymentsAvailable={paymentsAvailable} onClose={() => setOpenPlan(null)} />}
       {openPlan === 'enterprise' && <EnterpriseDialog isDarkMode={isDarkMode} onClose={() => setOpenPlan(null)} />}
     </div>
   );
