@@ -98,8 +98,8 @@ export const PwaInstallPrompt: React.FC<PwaInstallPromptProps> = ({ isDarkMode =
 
       {/* Mobile PWA Install Banner */}
       {showInstall && showPrompt && !isStandalone && !formFocused && (
-        <div className="pb-[env(safe-area-inset-bottom)] fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:bottom-6 sm:max-w-md z-50 animate-in slide-in-from-bottom duration-300">
-          <div className={`p-2.5 sm:p-4 rounded-xl sm:rounded-2xl border shadow-2xl backdrop-blur-md ${
+        <div className="pb-[env(safe-area-inset-bottom)] fixed bottom-0 left-0 right-0 sm:left-auto sm:right-6 sm:bottom-6 sm:max-w-md z-50 animate-in slide-in-from-bottom duration-300">
+          <div className={`p-2.5 sm:p-4 rounded-t-xl sm:rounded-2xl border border-b-0 sm:border-b shadow-2xl backdrop-blur-md ${
             isDarkMode 
               ? 'bg-slate-900/95 border-emerald-500/40 text-slate-100 shadow-emerald-950/40' 
               : 'bg-white/95 border-emerald-300 text-slate-900 shadow-slate-300'
