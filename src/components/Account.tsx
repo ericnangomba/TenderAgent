@@ -324,7 +324,7 @@ export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange
         )}
       </div>
 
-      {info?.freemium && <UpgradeOptions isDarkMode={isDarkMode} userId={auth?.userId} />}
+      {info?.freemium && <UpgradeOptions isDarkMode={isDarkMode} />}
 
       <div className={card}>
         <div className="flex items-center gap-2.5 mb-4">
