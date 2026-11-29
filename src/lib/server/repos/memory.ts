@@ -104,6 +104,13 @@ export function createMemoryRepos(): FoundationRepos {
       },
       async getByEmail(email) { const u = usersByEmail.get(email.toLowerCase()); return u ? clone(u) : null; },
       async getById(id) { const u = usersById.get(id); return u ? clone(u) : null; },
+      async updatePasswordHash(userId, passwordHash) {
+        const u = usersById.get(userId);
+        if (!u) return false;
+        u.passwordHash = passwordHash;
+        usersByEmail.set(u.email.toLowerCase(), clone(u));
+        return true;
+      },
     },
     mfa: {
       async get(userId) { const m = mfaByUserId.get(userId); return m ? clone(m) : null; },
@@ -134,6 +141,11 @@ export function createMemoryRepos(): FoundationRepos {
       async pruneExpired(now: Date) {
         let removed = 0;
         for (const [id, v] of sessionsById) if (v.expiresAt.getTime() <= now.getTime()) { sessionsById.delete(id); sessionsByToken.delete(v.tokenHash); removed++; }
+        return removed;
+      },
+      async deleteForUser(userId) {
+        let removed = 0;
+        for (const [id, v] of sessionsById) if (v.userId === userId) { sessionsById.delete(id); sessionsByToken.delete(v.tokenHash); removed++; }
         return removed;
       },
     },
