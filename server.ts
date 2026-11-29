@@ -164,6 +164,22 @@ export const PLATFORM_MODELS: IPlatformModel[] = [
     isAvailable: true
   },
   {
+    // Experimental, operator-scoped engine: resolvable only for user ids in
+    // FREELLMAPI_OPERATOR_USER_IDS (enforced again at resolution time), and
+    // visible only while the gateway envs exist. Documents routed through it
+    // leave the server for third-party free providers - customer tenants
+    // must never get it.
+    id: 'freellmapi-auto',
+    name: 'FreeLLMAPI gateway (experimental, operator only)',
+    provider: 'freellmapi',
+    baseArchitecture: 'Gateway',
+    description: 'Self-hosted free-tier LLM router on the operator\'s own infrastructure. Experimental: no SLA, upstream marks it non-production, and documents leave this server. Restricted to operator accounts.',
+    isOpenWeights: false,
+    isFineTuned: false,
+    contextWindow: 'varies by routed model',
+    isAvailable: Boolean(process.env.FREELLMAPI_BASE_URL && process.env.FREELLMAPI_API_KEY)
+  },
+  {
     id: 'fine-tuned-sa-tender-8b',
     name: 'Llama 3.1 8B - SA Procurement LoRA v1',
     provider: 'custom-finetuned' as any,
@@ -530,7 +546,7 @@ app.post('/api/analyze', heavyOpLimiter, async (req: Request, res: Response) => 
       }
     }
     const isBeta = req.auth && (await foundation.repos.entitlements.get(req.auth.tenantId))?.planId === 'test_cohort';
-    const llmConfig = resolveServerLlmConfig(isBeta ? 'gemma2-local' : selectedModelId);
+    const llmConfig = resolveServerLlmConfig(isBeta ? 'gemma2-local' : selectedModelId, { userId: req.auth?.userId ?? null });
     const allowCloudLlm = await foundation.cloudLlmAccess(req);
 
     let result;
