@@ -137,6 +137,9 @@ export interface FoundationRepos {
     create(u: User): Promise<void>;
     getByEmail(email: string): Promise<User | null>;
     getById(id: string): Promise<User | null>;
+    /** Password-change primitive (reset flow; a future signed-in change
+     *  password). Returns false when the user no longer exists. */
+    updatePasswordHash(userId: string, passwordHash: string): Promise<boolean>;
   };
   mfa: {
     get(userId: string): Promise<MfaRecord | null>;
@@ -159,6 +162,10 @@ export interface FoundationRepos {
      *  Expired sessions are already rejected, so this changes no access and
      *  no customer-content retention. Returns the number of removed rows. */
     pruneExpired?(now: Date): Promise<number>;
+    /** Revoke every session for one user (password reset/change forces a
+     *  re-login on every device, including MFA-verified sessions). Returns
+     *  the number removed. */
+    deleteForUser(userId: string): Promise<number>;
   };
   entitlements: {
     get(tenantId: string): Promise<Entitlement | null>;
