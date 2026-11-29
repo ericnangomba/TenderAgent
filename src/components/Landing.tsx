@@ -41,7 +41,7 @@ export const Landing: React.FC<Props> = ({ onAuthChange }) => {
     return <PrivacyNotice onBack={() => { window.location.hash = ''; }} />;
   }
   return (
-    <div className="min-h-screen pb-28 bg-[#FBFAF7] text-[#14201C] antialiased">
+    <div className="min-h-screen pb-40 sm:pb-28 bg-[#FBFAF7] text-[#14201C] antialiased">
       {/* Top bar */}
       <header className="max-w-6xl mx-auto px-6 pt-6 flex items-center justify-between">
         <div className="flex items-center">
