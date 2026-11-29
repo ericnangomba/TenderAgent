@@ -19,22 +19,46 @@ type AccountInfo = WorkspaceAccount;
  * Signed-in workspace account view: identity, subscription status and usage.
  * Sign-in/registration lives on the landing page (AuthCard), not here.
  */
-export type BillingReturnState = 'confirming' | 'active' | 'pending';
+export type BillingReturnState = 'checking' | 'activating' | 'activating_slow' | 'unpaid' | 'unavailable';
 
-/** Post-checkout return banner. 'active' reloads immediately, so only the
- *  confirming and pending states are ever visible for long. */
+const WA_PAID_HELP = 'https://wa.me/27798567196?text=Hi%21+I+just+paid+for+TenderAgent+Standard+but+my+plan+isn%27t+showing+as+active+yet.';
+const WA_STANDARD = 'https://wa.me/27798567196?text=Hi%21+I%27m+on+the+TenderAgent+Free+plan+and+I%27d+like+to+ask+about+upgrading+to+Standard+%28R250%2Fmonth%29.';
+
+/** Post-checkout return banner. Neutral until the server confirms a real,
+ *  matching payment; activation is only ever reported after the server-side
+ *  entitlement actually flips (the page reloads before that state renders). */
 export const BillingReturnBanner: React.FC<{ isDarkMode: boolean; state: BillingReturnState }> = ({ isDarkMode, state }) => {
-  if (state === 'confirming' || state === 'active') {
+  const cls = `rounded-2xl border p-4 text-xs ${isDarkMode ? 'bg-slate-900 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600'}`;
+  const link = `font-semibold underline`;
+  if (state === 'checking') {
+    return <div className={cls}><span className="font-semibold">Returned from checkout.</span> Checking your payment status...</div>;
+  }
+  if (state === 'activating' || state === 'activating_slow') {
     return (
-      <div className={`rounded-2xl border p-4 text-xs font-semibold ${isDarkMode ? 'bg-slate-900 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600'}`}>
-        Payment received - confirming your Standard plan. This takes a moment...
+      <div className={cls}>
+        <span className="font-semibold">Payment confirmed.</span> Your Standard plan is being activated - this usually takes a moment.
+        {state === 'activating_slow' && (
+          <> It's taking longer than expected -{' '}
+            <a href={WA_PAID_HELP} target="_blank" rel="noopener noreferrer" className={link}>message us on WhatsApp</a>{' '}
+            and we'll sort it out.</>
+        )}
+      </div>
+    );
+  }
+  if (state === 'unpaid') {
+    return (
+      <div className={cls}>
+        <span className="font-semibold">Returned from checkout.</span> We couldn't confirm a payment from that checkout.
+        If you didn't finish the payment, start again from Upgrade options below. If you did pay,{' '}
+        <a href={WA_PAID_HELP} target="_blank" rel="noopener noreferrer" className={link}>message us on WhatsApp</a>.
       </div>
     );
   }
   return (
-    <div className={`rounded-2xl border p-4 text-xs ${isDarkMode ? 'bg-slate-900 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600'}`}>
-      <span className="font-semibold">Payment received.</span> Your Standard plan switches on automatically once the payment is confirmed - this can take a few minutes. If it doesn't show here shortly,{' '}
-      <a href="https://wa.me/27798567196?text=Hi%21+I+just+paid+for+TenderAgent+Standard+but+my+plan+isn%27t+showing+as+active+yet." target="_blank" rel="noopener noreferrer" className="font-semibold underline">message us on WhatsApp</a>.
+    <div className={cls}>
+      <span className="font-semibold">Returned from checkout.</span> We couldn't check your payment status just now.
+      If you completed a payment, your plan activates automatically once it's confirmed - check back shortly, or{' '}
+      <a href={WA_STANDARD} target="_blank" rel="noopener noreferrer" className={link}>message us on WhatsApp</a>.
     </div>
   );
 };
@@ -55,37 +79,60 @@ export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange
   const [mfaCodes, setMfaCodes] = useState<string[] | null>(null);
   const [mfaError, setMfaError] = useState<string | null>(null);
   const [mfaBusy, setMfaBusy] = useState(false);
-  // Return from Paystack hosted checkout (?billing=return): confirm activation
-  // against the server before claiming anything. The signed webhook is what
-  // activates the plan; this only watches for the result.
-  const [billingReturn, setBillingReturn] = useState<'confirming' | 'active' | 'pending' | null>(null);
+  // Return from Paystack hosted checkout (?billing=return&reference=...).
+  // The URL alone proves NOTHING (anyone can open it): first ask the server
+  // whether a real, matching payment exists, then watch for the signed
+  // webhook to activate the plan. No state here ever claims payment from
+  // the redirect alone.
+  const [billingReturn, setBillingReturn] = useState<BillingReturnState | null>(null);
 
   React.useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     if (params.get('billing') !== 'return') return;
-    setBillingReturn('confirming');
-    let tries = 0;
-    const timer = setInterval(async () => {
-      tries++;
-      try {
-        const r = await fetch('/api/account');
-        const d = await r.json().catch(() => null);
-        if (d?.account?.entitlement?.effectiveStatus === 'active') {
+    const reference = params.get('reference') || params.get('trxref') || '';
+    let cancelled = false;
+    let activationTries = 0;
+    let timer: ReturnType<typeof setInterval> | null = null;
+    const clearUrl = () => window.history.replaceState(null, '', window.location.pathname);
+
+    const watchActivation = () => {
+      timer = setInterval(async () => {
+        activationTries++;
+        try {
+          const r = await fetch('/api/account');
+          const d = await r.json().catch(() => null);
+          if (d?.account?.entitlement?.effectiveStatus === 'active') {
+            if (timer) clearInterval(timer);
+            clearUrl();
+            window.location.reload();
+            return;
+          }
+        } catch { /* keep polling until the cap */ }
+        if (activationTries >= 20 && timer) {
           clearInterval(timer);
-          setBillingReturn('active');
-          window.history.replaceState(null, '', window.location.pathname);
-          window.location.reload();
-          return;
+          if (!cancelled) setBillingReturn('activating_slow');
+          clearUrl();
         }
-      } catch { /* keep polling until the cap */ }
-      if (tries >= 20) {
-        clearInterval(timer);
-        setBillingReturn('pending');
-        window.history.replaceState(null, '', window.location.pathname);
+      }, 3000);
+    };
+
+    (async () => {
+      setBillingReturn('checking');
+      if (!reference) { setBillingReturn('unpaid'); clearUrl(); return; }
+      try {
+        const r = await fetch(`/api/billing/verify?reference=${encodeURIComponent(reference)}`);
+        const d = await r.json().catch(() => null);
+        if (cancelled) return;
+        if (r.ok && d?.status === 'paid') { setBillingReturn('activating'); watchActivation(); return; }
+        if (r.status === 503 || r.status === 502) setBillingReturn('unavailable');
+        else setBillingReturn('unpaid');
+      } catch {
+        if (!cancelled) setBillingReturn('unavailable');
       }
-    }, 3000);
-    return () => clearInterval(timer);
+    })();
+
+    return () => { cancelled = true; if (timer) clearInterval(timer); };
   }, []);
 
   React.useEffect(() => {
@@ -377,7 +424,7 @@ export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange
         )}
       </div>
 
-      {info?.freemium && <UpgradeOptions isDarkMode={isDarkMode} />}
+      {info?.freemium && <UpgradeOptions isDarkMode={isDarkMode} paymentsAvailable={Boolean(info?.paymentsAvailable)} />}
 
       <div className={card}>
         <div className="flex items-center gap-2.5 mb-4">
