@@ -12,6 +12,7 @@ import { Settings } from './components/Settings';
 import { Account } from './components/Account';
 import { AuthState } from './components/AuthCard';
 import { Landing } from './components/Landing';
+import { ResetPassword } from './components/ResetPassword';
 import { AdminDashboard } from './components/AdminDashboard';
 import { BidReadiness } from './components/BidReadiness';
 import { BidSkeletonModal } from './components/BidSkeletonModal';
@@ -38,6 +39,24 @@ export default function App() {
   const [isSkeletonModalOpen, setIsSkeletonModalOpen] = useState<boolean>(false);
   const [recentSpans, setRecentSpans] = useState<ISentrySpanRecord[]>([]);
   const [auth, setAuth] = useState<AuthState | null>(null);
+  // Password reset (signed-out): the confirm view is entered from the emailed
+  // link (?reset_token=...), the request view from the landing's
+  // "Forgot password?" link - shown only when /api/health reports the
+  // journey on, so the UI never points at unmounted endpoints.
+  const [resetToken] = useState<string>(() => new URLSearchParams(window.location.search).get('token') ?? '');
+  const [resetView, setResetView] = useState<'request' | 'confirm' | null>(() =>
+    new URLSearchParams(window.location.search).get('token') ? 'confirm' : null);
+  const [passwordResetAvailable, setPasswordResetAvailable] = useState(false);
+  useEffect(() => {
+    fetch('/api/health', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setPasswordResetAvailable(d?.passwordReset === 'on'))
+      .catch(() => {});
+  }, []);
+  const closeResetView = () => {
+    setResetView(null);
+    window.history.replaceState(null, '', window.location.pathname);
+  };
   const [customerMode, setCustomerMode] = useState(false);
   const operationsMode = Boolean(auth?.isAdmin) && !customerMode;
 
@@ -56,6 +75,16 @@ export default function App() {
       if (currentOwner.current === owner) { setAccess(data.account); setAccessFailed(false); }
     } catch { if (currentOwner.current === owner) { setAccess(null); setAccessFailed(true); } }
   }, [auth?.userId, auth?.isAdmin]);
+
+  // Return from hosted checkout: land on the account view and refresh once the
+  // webhook has had a moment to activate the entitlement.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('subscribed') !== '1') return;
+    window.history.replaceState(null, '', window.location.pathname);
+    const t = setTimeout(() => { void refreshAccess(); }, 4000);
+    return () => clearTimeout(t);
+  }, [refreshAccess]);
   // Guided journey state: draft count is server-truth (null = unknown, never
   // treated as zero-with-confidence); the skeleton-download flag is local to
   // this browser and is cleared on sign-out for privacy on shared devices.
@@ -240,7 +269,11 @@ export default function App() {
     // over the workspace where it would cover the form.
     return (
       <>
-        <Landing onAuthChange={handleAuthChange} />
+        {resetView ? (
+          <ResetPassword mode={resetView} token={resetToken} onDone={closeResetView} />
+        ) : (
+          <Landing onAuthChange={handleAuthChange} passwordResetAvailable={passwordResetAvailable} onForgotPassword={() => setResetView('request')} />
+        )}
         <PwaInstallPrompt isDarkMode={isDarkMode} showInstall />
         <SwUpdatePrompt isDarkMode={isDarkMode} />
       </>
