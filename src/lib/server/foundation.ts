@@ -100,7 +100,10 @@ const GUARDED_ROUTES: Array<{ method: string; path: string; action: GatedAction 
 function defaultBillingProviders(config: FoundationConfig): BillingProvider[] {
   // Real provider first: when a Paystack secret is configured its webhook is
   // the only billing source; the mock stays a development tool.
-  if (config.paystackSecretKey) return [new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode)];
+  if (config.paystackSecretKey) {
+    const expectedAmount = config.plans.find((p) => p.id === 'standard_monthly')?.priceCentsZAR;
+    return [new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode, expectedAmount)];
+  }
   if (config.mockBillingSecret) return [new MockBillingProvider(config.mockBillingSecret)];
   if (process.env.NODE_ENV === 'production') {
     console.warn('[foundation] No billing webhook secret configured - mock billing provider DISABLED in production.');
