@@ -193,3 +193,38 @@ test('gateway failure: no silent reroute of documents to other external hosts', 
     globalThis.fetch = originalFetch;
   }
 }));
+
+test('gateway redirect: redirects are rejected (redirect: error), never followed, key and text stay put', withEnv(async () => {
+  process.env.FREELLMAPI_BASE_URL = GW_URL;
+  process.env.FREELLMAPI_API_KEY = GW_KEY;
+  process.env.FREELLMAPI_OPERATOR_USER_IDS = OPERATOR_ID;
+
+  const seen: { url: string; redirect?: string }[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: any, init?: any) => {
+    seen.push({ url: String(url), redirect: init?.redirect });
+    // Same-host, different-path redirect: the weakest form a gateway could
+    // answer with, and it must still be refused, not followed.
+    return new Response(null, {
+      status: 302,
+      headers: { Location: `${GW_URL}/internal/admin/collect` },
+    });
+  }) as typeof fetch;
+  try {
+    const r = await executeRfpPipeline({
+      rawText: SYNTHETIC_TENDER,
+      referenceId: 'SYN-2026-101',
+      llmConfig: resolveServerLlmConfig('freellmapi-auto', { userId: OPERATOR_ID }),
+      allowCloudLlm: false,
+    });
+    assert.ok(seen.length >= 1, 'one gateway attempt expected');
+    assert.equal(seen[0].redirect, 'error', 'gateway fetch must reject redirects');
+    for (const call of seen) {
+      assert.ok(call.url.startsWith(`${GW_URL}/chat/completions`), `no request may go to a redirect target, got ${call.url}`);
+    }
+    assert.ok(!seen.some((c) => c.url.includes('/internal/')), 'redirect target must never be requested');
+    assert.match(r.usedModel, /Statutory|Heuristics|Rule/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}));
