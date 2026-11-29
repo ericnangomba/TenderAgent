@@ -24,6 +24,13 @@ export interface SendResult {
 }
 
 export interface EmailSender {
+  /**
+   * Whether messages actually leave the server. The log/mock sender is
+   * false; real provider adapters are true. Gated journeys (password reset)
+   * refuse to mount on a non-delivering sender: a recovery flow that only
+   * logs its links recovers nothing, and /api/health must not advertise it.
+   */
+  readonly delivers: boolean;
   send(message: OutboundEmail): Promise<SendResult>;
 }
 
@@ -34,6 +41,7 @@ export interface EmailSender {
  * default (provider unset or 'log'), and by tests, which read `outbox`.
  */
 export class LogEmailSender implements EmailSender {
+  readonly delivers = false;
   readonly outbox: OutboundEmail[] = [];
 
   async send(message: OutboundEmail): Promise<SendResult> {
