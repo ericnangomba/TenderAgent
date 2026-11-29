@@ -260,6 +260,11 @@ ${rawText.slice(0, 10000)}`;
     try {
       const response = await fetch(`${endpoint.replace(/\/+$/, '')}/chat/completions`, {
         method: 'POST',
+        // Reject every redirect, including same-host/different-path ones:
+        // this request carries the unified key and tender text, and a 307/308
+        // would re-send both wherever the Location header points. Fail closed
+        // instead of relying on fetch's default follow behavior.
+        redirect: 'error',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${apiKey}`,
