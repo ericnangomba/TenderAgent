@@ -19,6 +19,26 @@ type AccountInfo = WorkspaceAccount;
  * Signed-in workspace account view: identity, subscription status and usage.
  * Sign-in/registration lives on the landing page (AuthCard), not here.
  */
+export type BillingReturnState = 'confirming' | 'active' | 'pending';
+
+/** Post-checkout return banner. 'active' reloads immediately, so only the
+ *  confirming and pending states are ever visible for long. */
+export const BillingReturnBanner: React.FC<{ isDarkMode: boolean; state: BillingReturnState }> = ({ isDarkMode, state }) => {
+  if (state === 'confirming' || state === 'active') {
+    return (
+      <div className={`rounded-2xl border p-4 text-xs font-semibold ${isDarkMode ? 'bg-slate-900 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600'}`}>
+        Payment received - confirming your Standard plan. This takes a moment...
+      </div>
+    );
+  }
+  return (
+    <div className={`rounded-2xl border p-4 text-xs ${isDarkMode ? 'bg-slate-900 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600'}`}>
+      <span className="font-semibold">Payment received.</span> Your Standard plan switches on automatically once the payment is confirmed - this can take a few minutes. If it doesn't show here shortly,{' '}
+      <a href="https://wa.me/27798567196?text=Hi%21+I+just+paid+for+TenderAgent+Standard+but+my+plan+isn%27t+showing+as+active+yet." target="_blank" rel="noopener noreferrer" className="font-semibold underline">message us on WhatsApp</a>.
+    </div>
+  );
+};
+
 export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange, operationsMode = false, onAccessChange, accessInfo }) => {
   const [info, setInfo] = useState<AccountInfo | null>(null);
   const [accountDeleteOpen, setAccountDeleteOpen] = useState(false);
@@ -35,6 +55,38 @@ export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange
   const [mfaCodes, setMfaCodes] = useState<string[] | null>(null);
   const [mfaError, setMfaError] = useState<string | null>(null);
   const [mfaBusy, setMfaBusy] = useState(false);
+  // Return from Paystack hosted checkout (?billing=return): confirm activation
+  // against the server before claiming anything. The signed webhook is what
+  // activates the plan; this only watches for the result.
+  const [billingReturn, setBillingReturn] = useState<'confirming' | 'active' | 'pending' | null>(null);
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('billing') !== 'return') return;
+    setBillingReturn('confirming');
+    let tries = 0;
+    const timer = setInterval(async () => {
+      tries++;
+      try {
+        const r = await fetch('/api/account');
+        const d = await r.json().catch(() => null);
+        if (d?.account?.entitlement?.effectiveStatus === 'active') {
+          clearInterval(timer);
+          setBillingReturn('active');
+          window.history.replaceState(null, '', window.location.pathname);
+          window.location.reload();
+          return;
+        }
+      } catch { /* keep polling until the cap */ }
+      if (tries >= 20) {
+        clearInterval(timer);
+        setBillingReturn('pending');
+        window.history.replaceState(null, '', window.location.pathname);
+      }
+    }, 3000);
+    return () => clearInterval(timer);
+  }, []);
 
   React.useEffect(() => {
     if (!auth?.isAdmin) { setMfa(null); return; }
@@ -233,6 +285,7 @@ export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange
   </section>{mfaCard}</div>;
   return (
     <div className="max-w-2xl mx-auto space-y-6">
+      {billingReturn && <BillingReturnBanner isDarkMode={isDarkMode} state={billingReturn} />}
       <div className={card}>
         <div className="flex flex-col sm:flex-row items-start justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
