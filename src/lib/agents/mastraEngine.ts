@@ -73,6 +73,17 @@ const SELECTABLE_ENGINES: Record<string, Partial<IOpenLlmConfig>> = {
 
 /** Resolve a tenant's selected model id to a trusted server-side engine config. */
 export function resolveServerLlmConfig(selectedModelId?: string | null): Partial<IOpenLlmConfig> {
+  // 'freellmapi-auto' exists only while the operator has configured the
+  // gateway (FREELLMAPI_BASE_URL + FREELLMAPI_API_KEY in server env). Until
+  // then the selection resolves like any unknown id - to the server default.
+  // The baseUrl/key never enter this config: the call path reads them from
+  // env directly, so no tenant-controlled data can steer the endpoint.
+  if (selectedModelId === 'freellmapi-auto') {
+    if (process.env.FREELLMAPI_BASE_URL && process.env.FREELLMAPI_API_KEY) {
+      return { provider: 'freellmapi', modelId: process.env.FREELLMAPI_MODEL || 'auto' };
+    }
+    return {};
+  }
   if (selectedModelId && SELECTABLE_ENGINES[selectedModelId]) {
     return { ...SELECTABLE_ENGINES[selectedModelId] };
   }
@@ -143,7 +154,7 @@ Document Text:
 ${rawText.slice(0, 10000)}`;
 
   // Helper to attempt local Open LLM (Llama 3.1 8B, Gemma 2, Ollama, LM Studio, vLLM)
-  const attemptLocalOpenLlm = async (endpoint: string, modelName: string): Promise<any | null> => {
+  const attemptLocalOpenLlm = async (endpoint: string, modelName: string, apiKey?: string): Promise<any | null> => {
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 6500);
@@ -152,9 +163,12 @@ ${rawText.slice(0, 10000)}`;
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          // No Authorization header here on purpose: local runners do not need
-          // one, and attaching the server's paid API key to an HTTP call would
-          // leak it wherever the endpoint points.
+          // No Authorization header by default, on purpose: local runners do
+          // not need one, and attaching the server's paid API key to an HTTP
+          // call would leak it wherever the endpoint points. A key is sent
+          // only when the caller passes one explicitly (the operator-
+          // configured FreeLLMAPI gateway below, and nowhere else).
+          ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
         },
         signal: controller.signal,
         body: JSON.stringify({
@@ -208,8 +222,91 @@ ${rawText.slice(0, 10000)}`;
     }
   };
 
+  // Helper to attempt the operator-configured FreeLLMAPI gateway. FreeLLMAPI
+  // is a self-hosted, single-user OpenAI-compatible router over free
+  // provider tiers (MIT; upstream marks it personal-experimentation, not
+  // production). It is NEVER an automatic failover hop: documents leave the
+  // server to third-party free providers, so only an explicit engine
+  // selection may route through it. Endpoint and unified key come from
+  // operator env only; the key is sent only to that configured endpoint and
+  // never logged.
+  const attemptFreeLlmApi = async (modelName: string): Promise<any | null> => {
+    const endpoint = process.env.FREELLMAPI_BASE_URL;
+    const apiKey = process.env.FREELLMAPI_API_KEY;
+    if (!endpoint || !apiKey) {
+      failoverLogs.push('[Policy] FreeLLMAPI gateway not configured (FREELLMAPI_BASE_URL / FREELLMAPI_API_KEY unset); skipping.');
+      return null;
+    }
+    if (!/^https?:\/\//.test(endpoint)) {
+      failoverLogs.push('[Policy] FREELLMAPI_BASE_URL must be an http(s) URL; skipping gateway.');
+      return null;
+    }
+    // Free tiers queue; give the gateway a longer window than a local runner.
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20000);
+    try {
+      const response = await fetch(`${endpoint.replace(/\/+$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+        },
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: modelName,
+          messages: [
+            { role: 'system', content: config.systemPrompt },
+            { role: 'user', content: prompt }
+          ],
+          temperature: config.temperature,
+          max_tokens: config.maxTokens
+        })
+      });
+      clearTimeout(timeoutId);
+      if (response.ok) {
+        const json = await response.json();
+        const text = json.choices?.[0]?.message?.content || '{}';
+        const cleaned = text.replace(/```json/g, '').replace(/```/g, '').trim();
+        return JSON.parse(cleaned);
+      }
+      return null;
+    } catch (err: any) {
+      return null;
+    }
+  };
+
+  // Case F: Explicitly selected FreeLLMAPI gateway (opt-in only; see helper)
+  if (config.provider === 'freellmapi') {
+    failoverLogs.push(`[Mastra Engine] Calling FreeLLMAPI gateway: ${config.modelId} (operator-configured endpoint)...`);
+    const gwResult = await attemptFreeLlmApi(config.modelId);
+    if (gwResult && gwResult.title) {
+      return {
+        parsed: gwResult,
+        modelUsed: `${config.modelId} (FreeLLMAPI gateway)`,
+        failoverOccurred: false,
+        failoverLogs
+      };
+    }
+
+    failoverOccurred = true;
+    failoverLogs.push(`⚠️ [Auto-Failover] FreeLLMAPI gateway unreachable, unconfigured, or returned unusable output.`);
+    failoverLogs.push(`🔄 [Auto-Failover] Attempting Cloud LLM (Gemini 2.5 Flash)...`);
+
+    const cloudResult = await attemptGemini();
+    if (cloudResult && cloudResult.title) {
+      failoverLogs.push(`✅ [Auto-Failover] Cloud LLM completed compliance extraction successfully.`);
+      return {
+        parsed: cloudResult,
+        modelUsed: `Gemini 2.5 Flash (Auto-failover from FreeLLMAPI gateway)`,
+        failoverOccurred: true,
+        failoverLogs
+      };
+    }
+    failoverLogs.push(`⚠️ [Auto-Failover] Cloud LLM also unavailable. Activating Statutory Procurement Heuristics Engine...`);
+  }
+
   // Case A: Assigned to a LOCAL model (Llama 3.1 8B, Gemma 2, Ollama)
-  if (config.provider !== 'gemini' && config.provider !== 'statutory' && config.baseUrl) {
+  else if (config.provider !== 'gemini' && config.provider !== 'statutory' && config.baseUrl) {
     failoverLogs.push(`[Mastra Engine] Calling assigned local model: ${config.modelId} at ${config.baseUrl}...`);
     const localResult = await attemptLocalOpenLlm(config.baseUrl, config.modelId);
 
