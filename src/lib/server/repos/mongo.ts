@@ -84,6 +84,10 @@ export function createMongoRepos(): FoundationRepos {
       },
       async getByEmail(email) { const d = await m.User.findOne({ email: email.toLowerCase() }).lean(); return d ? withKey<User>(d, 'id', String((d as any)._id)) : null; },
       async getById(id) { const d = await m.User.findById(id).lean(); return d ? withKey<User>(d, 'id', id) : null; },
+      async updatePasswordHash(userId, passwordHash) {
+        const r = await m.User.updateOne({ _id: userId }, { $set: { passwordHash } });
+        return r.matchedCount === 1;
+      },
     },
     mfa: {
       async get(userId) { const d = await m.Mfa.findById(userId).lean(); return d ? withKey<MfaRecord>(d, 'userId', userId) : null; },
@@ -103,6 +107,10 @@ export function createMongoRepos(): FoundationRepos {
       async update(s: Session) { await m.Session.updateOne({ _id: s.id }, { $set: { ...s } }); },
       async getByTokenHash(h) { const d = await m.Session.findOne({ tokenHash: h }).lean(); return d ? withKey<Session>(d, 'id', String((d as any)._id)) : null; },
       async delete(id) { await m.Session.deleteOne({ _id: id }); },
+      async deleteForUser(userId) {
+        const r = await m.Session.deleteMany({ userId });
+        return r.deletedCount ?? 0;
+      },
     },
     entitlements: {
       async get(tenantId) { const d = await m.Entitlement.findById(tenantId).lean(); return d ? withKey<Entitlement>(d, 'tenantId', tenantId) : null; },
