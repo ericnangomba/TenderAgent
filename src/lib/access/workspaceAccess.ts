@@ -2,6 +2,7 @@
 export interface WorkspaceAccount {
   beta?: { redeemAvailable: boolean; endsAt: string | null };
   accountDeletionAvailable?: boolean;
+  paymentsAvailable?: boolean;
   entitlement?: { effectiveStatus?: string; planId?: string | null; currentPeriodEnd?: string | null };
   freemium?: { includedAnalyses: number; resetsAt: string } | null;
   usage?: { analyses: number; serpapiLookups: number };
