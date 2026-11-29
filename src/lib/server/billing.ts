@@ -98,8 +98,12 @@ export class PaystackBillingProvider implements BillingProvider {
       // Only events for our subscription plan; one-time charges or other
       // products are not subscription lifecycle signals for us.
       const plan = d.plan?.plan_code || d.plan_code || d.subscription?.plan?.plan_code;
+      // subscription.create carries NO proof of payment and is therefore never
+      // an activation signal here: per Paystack's subscription docs the first
+      // paid charge emits charge.success alongside it, and only a financially
+      // validated charge.success may activate or renew.
+      if (event === 'subscription.create') return null;
       const typeMap: Record<string, string> = {
-        'subscription.create': 'subscription.activated',
         'charge.success': 'subscription.renewed',
         'invoice.payment_failed': 'subscription.payment_failed',
         'subscription.not_renewing': 'subscription.cancellation_scheduled',
@@ -107,7 +111,13 @@ export class PaystackBillingProvider implements BillingProvider {
       };
       const type = typeMap[event];
       if (!type) return null;
-      if (event === 'charge.success' && plan && this.planCode && plan !== this.planCode) return null;
+      if (event === 'charge.success') {
+        if (plan && this.planCode && plan !== this.planCode) return null;
+        // Financial validation: only a charge for the exact expected amount in
+        // ZAR counts. Missing or mismatched figures are rejected, not guessed.
+        if (this.expectedAmountCents === undefined || d.amount !== this.expectedAmountCents) return null;
+        if (d.currency !== 'ZAR') return null;
+      }
       const ref = d.subscription_code || d.subscription?.subscription_code || d.reference;
       const idSeed = d.id ?? d.subscription_code ?? d.reference ?? d.customer?.customer_code;
       if (idSeed === undefined || idSeed === null) return null;
