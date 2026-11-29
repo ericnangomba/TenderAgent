@@ -71,15 +71,28 @@ const SELECTABLE_ENGINES: Record<string, Partial<IOpenLlmConfig>> = {
   'gemma2-local': { provider: 'statutory', modelId: 'gemma2-local' },
 };
 
-/** Resolve a tenant's selected model id to a trusted server-side engine config. */
-export function resolveServerLlmConfig(selectedModelId?: string | null): Partial<IOpenLlmConfig> {
-  // 'freellmapi-auto' exists only while the operator has configured the
-  // gateway (FREELLMAPI_BASE_URL + FREELLMAPI_API_KEY in server env). Until
-  // then the selection resolves like any unknown id - to the server default.
+/**
+ * Resolve a tenant's selected model id to a trusted server-side engine config.
+ * `opts.userId` is the authenticated caller's user id (null for anonymous).
+ */
+export function resolveServerLlmConfig(
+  selectedModelId?: string | null,
+  opts?: { userId?: string | null },
+): Partial<IOpenLlmConfig> {
+  // 'freellmapi-auto' is an EXPERIMENTAL, OPERATOR-SCOPED engine and fails
+  // closed on every gate: the gateway envs must exist AND the caller's user
+  // id must be listed in FREELLMAPI_OPERATOR_USER_IDS (comma-separated server
+  // env). Without the allowlist env, NOBODY can select it - a configured
+  // gateway alone never widens access to customer tenants, because documents
+  // sent through it leave the server for third-party free providers. Any
+  // failed gate resolves like an unknown id: the server default engine.
   // The baseUrl/key never enter this config: the call path reads them from
   // env directly, so no tenant-controlled data can steer the endpoint.
   if (selectedModelId === 'freellmapi-auto') {
-    if (process.env.FREELLMAPI_BASE_URL && process.env.FREELLMAPI_API_KEY) {
+    const gatewayConfigured = Boolean(process.env.FREELLMAPI_BASE_URL && process.env.FREELLMAPI_API_KEY);
+    const operators = (process.env.FREELLMAPI_OPERATOR_USER_IDS ?? '')
+      .split(',').map((s) => s.trim()).filter(Boolean);
+    if (gatewayConfigured && opts?.userId && operators.includes(opts.userId)) {
       return { provider: 'freellmapi', modelId: process.env.FREELLMAPI_MODEL || 'auto' };
     }
     return {};
