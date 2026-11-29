@@ -1,11 +1,32 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+// One marker per build, embedded in the JS bundle (define) and written to
+// /version.json. Netlify sets COMMIT_REF; the timestamp fallback keeps local
+// builds unique. src/lib/appVersion.ts compares the two to flag stale shells.
+const buildId = process.env.COMMIT_REF?.slice(0, 12) || `local-${Date.now()}`;
+
 export default defineConfig(() => {
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [
+      react(),
+      tailwindcss(),
+      {
+        name: 'emit-version-json',
+        writeBundle(options) {
+          fs.writeFileSync(
+            path.join(options.dir || 'dist', 'version.json'),
+            JSON.stringify({ buildId }) + '\n'
+          );
+        },
+      },
+    ],
+    define: {
+      __APP_BUILD_ID__: JSON.stringify(buildId),
+    },
     resolve: {
       alias: {
         '@': path.resolve(import.meta.dirname, '.'),
