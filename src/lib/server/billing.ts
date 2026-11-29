@@ -117,11 +117,11 @@ export class PaystackBillingProvider implements BillingProvider {
   /** Start a hosted checkout for the configured plan. Called only from the
    *  config-gated /billing/subscribe route; the tenant binding travels in
    *  metadata so the webhook activates the right account. */
-  async initializeTransaction(email: string, tenantId: string, userId: string): Promise<{ authorization_url: string; reference: string }> {
+  async initializeTransaction(email: string, tenantId: string, userId: string, callbackUrl?: string): Promise<{ authorization_url: string; reference: string }> {
     const res = await fetch('https://api.paystack.co/transaction/initialize', {
       method: 'POST',
       headers: { Authorization: `Bearer ${this.secret}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, plan: this.planCode, metadata: { tenantId, userId } }),
+      body: JSON.stringify({ email, plan: this.planCode, metadata: { tenantId, userId }, ...(callbackUrl ? { callback_url: callbackUrl } : {}) }),
     });
     const body = await res.json().catch(() => null);
     if (!res.ok || !body?.status || !body?.data?.authorization_url || !body?.data?.reference) {
@@ -205,7 +205,11 @@ export function createBillingApiRouter(config: FoundationConfig, repos: Foundati
         return;
       }
       const provider = new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode);
-      const checkout = await provider.initializeTransaction(user.email, user.tenantId, user.id);
+      // Return the customer to the app's account view after checkout instead of
+      // leaving them on the provider's receipt page; the webhook activates the
+      // entitlement independently of this redirect.
+      const callbackUrl = config.publicOrigin ? `${config.publicOrigin}/?subscribed=1` : undefined;
+      const checkout = await provider.initializeTransaction(user.email, user.tenantId, user.id, callbackUrl);
       res.json({ success: true, authorization_url: checkout.authorization_url, reference: checkout.reference });
     } catch (err: any) {
       res.status(502).json({ success: false, error: 'payments_init_failed' });
