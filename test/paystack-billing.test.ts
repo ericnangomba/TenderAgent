@@ -4,7 +4,7 @@ import { PaystackBillingProvider } from '../src/lib/server/billing';
 
 const SECRET = 'synthetic-paystack-secret-for-tests-only';
 const PLAN = 'PLN_synthetic_r250_monthly';
-const provider = new PaystackBillingProvider(SECRET, PLAN);
+const provider = new PaystackBillingProvider(SECRET, PLAN, 25000);
 
 function signed(payload: object, secret = SECRET) {
   const body = Buffer.from(JSON.stringify(payload));
@@ -16,6 +16,8 @@ const charge = {
   data: {
     id: 4092815516,
     reference: 'TA-REF-001',
+    amount: 25000,
+    currency: 'ZAR',
     paid_at: '2026-11-27T10:00:00.000Z',
     metadata: { tenantId: 'tenant-synthetic-1' },
     plan: { plan_code: PLAN },
@@ -46,9 +48,14 @@ test('paystack: rejects a tampered body and a wrong secret', () => {
   assert.equal(provider.verifyAndNormalize(body, undefined), null);
 });
 
-test('paystack: lifecycle event mapping (create, failed, not_renewing, disable)', () => {
+test('paystack: subscription.create alone NEVER activates - no payment proof in that event', () => {
+  const payload = { event: 'subscription.create', data: { subscription_code: 'SUB_synth123', metadata: { tenantId: 't1' }, next_payment_date: '2026-12-27T00:00:00.000Z' } };
+  const { body, sig } = signed(payload);
+  assert.equal(provider.verifyAndNormalize(body, sig), null);
+});
+
+test('paystack: lifecycle event mapping (failed, not_renewing, disable)', () => {
   const cases: Array<[string, string]> = [
-    ['subscription.create', 'subscription.activated'],
     ['invoice.payment_failed', 'subscription.payment_failed'],
     ['subscription.not_renewing', 'subscription.cancellation_scheduled'],
     ['subscription.disable', 'subscription.cancelled'],
@@ -70,5 +77,18 @@ test('paystack: ignores unrelated events, missing tenant binding, and other plan
   ({ body, sig } = signed({ ...charge, data: { ...charge.data, metadata: {} } }));
   assert.equal(provider.verifyAndNormalize(body, sig), null);
   ({ body, sig } = signed({ ...charge, data: { ...charge.data, plan: { plan_code: 'PLN_other_product' } } }));
+  assert.equal(provider.verifyAndNormalize(body, sig), null);
+});
+
+test('paystack webhook: charge.success requires exact amount and ZAR', () => {
+  const wrongAmount = { ...charge, data: { ...charge.data, amount: 100 } };
+  let { body, sig } = signed(wrongAmount);
+  assert.equal(provider.verifyAndNormalize(body, sig), null);
+  const wrongCurrency = { ...charge, data: { ...charge.data, currency: 'USD' } };
+  ({ body, sig } = signed(wrongCurrency));
+  assert.equal(provider.verifyAndNormalize(body, sig), null);
+  const missingAmount = { ...charge, data: { ...charge.data } } as any;
+  delete missingAmount.data.amount;
+  ({ body, sig } = signed(missingAmount));
   assert.equal(provider.verifyAndNormalize(body, sig), null);
 });
