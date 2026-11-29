@@ -53,7 +53,7 @@ async function confirm(baseUrl: string, token: string) {
 test('factory: provider unset or log selects the log sender; anything else fails closed', () => {
   assert.ok(createEmailSender({}) instanceof LogEmailSender);
   assert.ok(createEmailSender({ provider: 'log' }) instanceof LogEmailSender);
-  assert.throws(() => createEmailSender({ provider: 'resend' }), /not available/);
+  assert.throws(() => createEmailSender({ provider: 'resend' }), /RESEND_API_KEY/);
   assert.throws(() => createEmailSender({ provider: 'brevo' }), /not available/);
 });
 
