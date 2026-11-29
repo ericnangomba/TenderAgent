@@ -56,6 +56,16 @@ export default function App() {
       if (currentOwner.current === owner) { setAccess(data.account); setAccessFailed(false); }
     } catch { if (currentOwner.current === owner) { setAccess(null); setAccessFailed(true); } }
   }, [auth?.userId, auth?.isAdmin]);
+
+  // Return from hosted checkout: land on the account view and refresh once the
+  // webhook has had a moment to activate the entitlement.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('subscribed') !== '1') return;
+    window.history.replaceState(null, '', window.location.pathname);
+    const t = setTimeout(() => { void refreshAccess(); }, 4000);
+    return () => clearTimeout(t);
+  }, [refreshAccess]);
   // Guided journey state: draft count is server-truth (null = unknown, never
   // treated as zero-with-confidence); the skeleton-download flag is local to
   // this browser and is cleared on sign-out for privacy on shared devices.
