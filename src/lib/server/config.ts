@@ -10,8 +10,7 @@ export interface Plan {
   /** Price in South African cents to avoid floating point money math. */
   priceCentsZAR: number;
   interval: 'monthly';
-  /** Provisional usage allowances. Placeholders for Eric to review -
-   *  a subscription is NOT unlimited usage of paid APIs. */
+  /** Monthly usage allowances - a subscription is NOT unlimited use of paid APIs. */
   includedAnalyses: number;
   includedSerpapiLookups: number;
 }
@@ -19,7 +18,7 @@ export interface Plan {
 export const PLANS: Plan[] = [
   {
     id: 'standard_monthly',
-    name: 'Standard (provisional R250/month)',
+    name: 'Standard (R250/month)',
     priceCentsZAR: 25000,
     interval: 'monthly',
     includedAnalyses: 60,
