@@ -10,6 +10,8 @@ import { applyBillingEvent } from './entitlement';
 
 export interface BillingProvider {
   name: string;
+  /** Provider-specific webhook signature header (Paystack sends x-paystack-signature). */
+  signatureHeaderName: string;
   /** Verifies the raw request body and returns the normalized event, or null on bad signature/payload. */
   verifyAndNormalize(rawBody: Buffer, signatureHeader: string | undefined): NormalizedBillingEvent | null;
 }
@@ -21,6 +23,7 @@ const VALID_TYPES = new Set([
 
 export class MockBillingProvider implements BillingProvider {
   name = 'mock';
+  signatureHeaderName = 'x-billing-signature';
   constructor(private secret: string) {}
 
   static sign(secret: string, rawBody: Buffer | string): string {
@@ -63,6 +66,7 @@ export class MockBillingProvider implements BillingProvider {
  */
 export class PaystackBillingProvider implements BillingProvider {
   name = 'paystack';
+  signatureHeaderName = 'x-paystack-signature';
   constructor(private secret: string, private planCode: string) {}
 
   static sign(secret: string, rawBody: Buffer | string): string {
@@ -117,11 +121,18 @@ export class PaystackBillingProvider implements BillingProvider {
   /** Start a hosted checkout for the configured plan. Called only from the
    *  config-gated /billing/subscribe route; the tenant binding travels in
    *  metadata so the webhook activates the right account. */
-  async initializeTransaction(email: string, tenantId: string, userId: string): Promise<{ authorization_url: string; reference: string }> {
+  async initializeTransaction(email: string, tenantId: string, userId: string, callbackUrl?: string): Promise<{ authorization_url: string; reference: string }> {
     const res = await fetch('https://api.paystack.co/transaction/initialize', {
       method: 'POST',
       headers: { Authorization: `Bearer ${this.secret}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email, plan: this.planCode, metadata: { tenantId, userId } }),
+      body: JSON.stringify({
+        email,
+        plan: this.planCode,
+        metadata: { tenantId, userId },
+        // Return the customer to the app after the hosted checkout; without
+        // this Paystack falls back to the dashboard-set URL or none.
+        ...(callbackUrl ? { callback_url: callbackUrl } : {}),
+      }),
     });
     const body = await res.json().catch(() => null);
     if (!res.ok || !body?.status || !body?.data?.authorization_url || !body?.data?.reference) {
@@ -146,7 +157,7 @@ export function createWebhookRouter(providers: BillingProvider[], repos: Foundat
         res.status(404).json({ success: false, error: 'unknown_provider' });
         return;
       }
-      const signature = req.headers['x-billing-signature'];
+      const signature = req.headers[provider.signatureHeaderName];
       const evt = provider.verifyAndNormalize(
         req.body as Buffer,
         Array.isArray(signature) ? signature[0] : signature,
@@ -205,7 +216,8 @@ export function createBillingApiRouter(config: FoundationConfig, repos: Foundati
         return;
       }
       const provider = new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode);
-      const checkout = await provider.initializeTransaction(user.email, user.tenantId, user.id);
+      const callbackUrl = config.publicOrigin ? `${config.publicOrigin}/?billing=return` : undefined;
+      const checkout = await provider.initializeTransaction(user.email, user.tenantId, user.id, callbackUrl);
       res.json({ success: true, authorization_url: checkout.authorization_url, reference: checkout.reference });
     } catch (err: any) {
       res.status(502).json({ success: false, error: 'payments_init_failed' });
