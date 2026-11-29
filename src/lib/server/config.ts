@@ -154,6 +154,12 @@ export function assertSafeConfig(config: FoundationConfig, env: NodeJS.ProcessEn
   if (env.NODE_ENV === 'production' && config.accountDeletionEnabled) {
     throw new Error('Production account deletion is unavailable until durable restore reconciliation is implemented and reviewed.');
   }
+  if (env.NODE_ENV === 'production' && env.PASSWORD_RESET_ALLOW_LOG_SENDER === 'true') {
+    // Belt-and-braces with the mount check: the log-sender escape hatch is
+    // fixture-only. In production it would mount a recovery journey whose
+    // links never leave the process.
+    throw new Error('PASSWORD_RESET_ALLOW_LOG_SENDER must never be set in production: reset links would only be logged, never delivered.');
+  }
   if (env.NODE_ENV === 'production' && config.store === 'memory' && env.ALLOW_MEMORY_STORE_IN_PRODUCTION !== 'true') {
     throw new Error(
       'Refusing to boot in production with the in-memory store: accounts, entitlements and usage ' +
