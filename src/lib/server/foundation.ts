@@ -450,6 +450,7 @@ export function createFoundation(options: FoundationOptions = {}): Foundation {
         beta: { redeemAvailable: Boolean(repos.beta && config.betaCampaign && (config.betaCampaign.managed || config.betaCampaign.invites.length > 0) && now >= new Date(config.betaCampaign.startsAt) && now < new Date(config.betaCampaign.endsAt)),
           endsAt: config.betaCampaign?.endsAt || null },
         accountDeletionAvailable: config.accountDeletionEnabled && Boolean(repos.accountDeletion),
+        paymentsAvailable: Boolean(config.paystackSecretKey && config.paystackPlanCode),
         tenantId: req.auth.tenantId,
         email: req.auth.email,
         entitlement: ent
