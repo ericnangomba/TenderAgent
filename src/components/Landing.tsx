@@ -6,6 +6,10 @@ import tenderAgentLogo from '../assets/tenderagentlogo-trimmed.png';
 
 interface Props {
   onAuthChange: (auth: AuthState) => void;
+  /** Server reports the reset journey on via /api/health; only then is the link shown. */
+  passwordResetAvailable?: boolean;
+  /** Opens the reset-request screen. */
+  onForgotPassword?: () => void;
 }
 
 const features = [
@@ -29,7 +33,7 @@ const features = [
  * theme only; wording stays measured - no absolute compliance or privacy
  * claims.
  */
-export const Landing: React.FC<Props> = ({ onAuthChange }) => {
+export const Landing: React.FC<Props> = ({ onAuthChange, passwordResetAvailable = false, onForgotPassword }) => {
   // Hash-routed public pages (#privacy) render in place of the landing hero.
   const [hash, setHash] = useState(() => window.location.hash);
   useEffect(() => {
@@ -80,7 +84,7 @@ export const Landing: React.FC<Props> = ({ onAuthChange }) => {
         </section>
 
         <aside id="auth" className="order-2 lg:order-none w-full lg:row-span-2 lg:sticky lg:top-10 scroll-mt-6">
-          <AuthCard onAuthChange={onAuthChange} initialMode="signup" />
+          <AuthCard onAuthChange={onAuthChange} initialMode="signup" passwordResetAvailable={passwordResetAvailable} onForgotPassword={onForgotPassword} />
           <p className="text-[11px] leading-relaxed text-stone-400 mt-4 px-1">
             Your workspace keeps your company documents under your own account.
             Analyses run against the documents you choose to upload.
