@@ -23,6 +23,7 @@ import { createFoundation } from './src/lib/server/foundation';
 import { loadConfig, assertSafeConfig } from './src/lib/server/config';
 import { createStoreRepos } from './src/lib/server/repos';
 import { activateApprovedBetaAccounts } from './src/lib/server/betaActivation';
+import { mountPasswordReset } from './src/lib/server/email/mountPasswordReset';
 const foundationConfig = loadConfig();
 // Fail closed before opening any store connection (e.g. STORE=postgres
 // without DATABASE_URL must never attempt a localhost connection).
@@ -52,6 +53,11 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+
+// Password reset: mounted only when PASSWORD_RESET_ENABLED=true (gated launch
+// step). The boolean feeds /api/health so the frontend shows its entry points
+// exactly when the endpoints exist.
+const passwordResetMounted = await mountPasswordReset(app, foundation.config, foundation.repos);
 const PORT = Number(process.env.PORT) || 3001;
 
 // Client IPs (used by the auth rate limiter) come from X-Forwarded-For only
@@ -316,6 +322,7 @@ app.get('/api/health', (req: Request, res: Response) => {
     profileFieldEncryption: fieldEncryptionEnabled(foundation.config.profileFieldKey) ? 'on' : 'off',
     store: foundation.config.store,
     restoreReconciliation: foundation.config.restoreReconciliationRequired ? 'required' : 'off',
+    passwordReset: passwordResetMounted ? 'on' : 'off',
     privacyNote: DOCUMENT_REDACTION_NOTICE,
     sampleTendersLoaded: SAMPLE_TENDERS.length
   });
