@@ -23,6 +23,7 @@ import { SAMPLE_TENDERS } from './lib/data/sampleTenders';
 import { generateBidResponseSkeleton } from './lib/utils/skeletonGenerator';
 
 import { toolsAvailable, accessGuidance, type WorkspaceAccount } from './lib/access/workspaceAccess';
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from './lib/supportContact';
 import { JourneyProgress } from './components/JourneyProgress';
 import { journeySteps, nextJourneyStep, journeyComplete, SKELETON_DOWNLOAD_FLAG, ANALYSIS_DONE_FLAG, type JourneyInput } from './lib/journey/journey';
 
@@ -394,6 +395,7 @@ export default function App() {
           }`}>
           <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
             <span>{operationsMode ? 'TenderAgent · Operations' : 'TenderAgent · South African tender workspace'}</span>
+            <a href={SUPPORT_MAILTO} className="underline underline-offset-2 hover:opacity-80">{SUPPORT_EMAIL}</a>
           </div>
         </footer>
 
