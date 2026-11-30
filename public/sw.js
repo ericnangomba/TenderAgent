@@ -1,4 +1,4 @@
-// TenderAgent PWA Service Worker (v3.0.0)
+// TenderAgent PWA Service Worker (v3.1.0)
 //
 // Privacy boundary (review finding on v2): v2 cached EVERY successful /api/
 // GET persistently and never purged on logout, so account data (profile incl.
@@ -80,6 +80,12 @@ self.addEventListener('fetch', (event) => {
 
   // Ignore non-GET requests
   if (event.request.method !== 'GET') {
+    return;
+  }
+
+  // Version marker: always network. The shell-staleness check in
+  // src/lib/appVersion.ts must never be answered from a stale cache.
+  if (url.pathname === '/version.json') {
     return;
   }
 
