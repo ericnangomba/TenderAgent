@@ -67,7 +67,7 @@ export const FREEMIUM_INCLUDED_ANALYSES = 3;
 
 export interface ApplyResult {
   applied: boolean;
-  reason?: 'duplicate' | 'stale' | 'tenant_missing';
+  reason?: 'duplicate' | 'stale' | 'tenant_missing' | 'tenant_unbound';
   entitlement: Entitlement;
 }
 
@@ -80,6 +80,7 @@ export async function applyBillingEvent(
   evt: NormalizedBillingEvent,
   now: Date = new Date(),
 ): Promise<ApplyResult> {
+  if (!evt.tenantId) return { applied: false, reason: 'tenant_unbound', entitlement: emptyEntitlement('') };
   if (!await repos.tenants.getById(evt.tenantId)) return { applied: false, reason: 'tenant_missing', entitlement: emptyEntitlement(evt.tenantId) };
   if (await repos.billingEvents.has(evt.eventId)) {
     const current = (await repos.entitlements.get(evt.tenantId)) || emptyEntitlement(evt.tenantId);
@@ -121,6 +122,12 @@ export async function applyBillingEvent(
       break;
     case 'subscription.renewed':
       next.status = 'active';
+      // charge.success also establishes plan and provider identity: a first
+      // subscription has no 'subscription.activated' event, so without this
+      // the account would be active with no plan and every check denied.
+      next.planId = evt.planId || next.planId;
+      next.providerName = evt.provider;
+      next.providerSubscriptionRef = evt.subscriptionRef || next.providerSubscriptionRef;
       next.currentPeriodEnd = evt.periodEnd || next.currentPeriodEnd || defaultPeriodEnd;
       next.cancelAtPeriodEnd = false;
       break;
