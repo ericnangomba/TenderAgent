@@ -54,10 +54,10 @@ test('paystack: subscription.create alone NEVER activates - no payment proof in 
   assert.equal(provider.verifyAndNormalize(body, sig), null);
 });
 
-test('paystack: lifecycle event mapping (failed, not_renewing, disable)', () => {
+test('paystack: lifecycle event mapping (failed, not_renew, disable)', () => {
   const cases: Array<[string, string]> = [
     ['invoice.payment_failed', 'subscription.payment_failed'],
-    ['subscription.not_renewing', 'subscription.cancellation_scheduled'],
+    ['subscription.not_renew', 'subscription.cancellation_scheduled'],
     ['subscription.disable', 'subscription.cancelled'],
   ];
   for (const [event, expected] of cases) {
@@ -71,10 +71,18 @@ test('paystack: lifecycle event mapping (failed, not_renewing, disable)', () => 
   }
 });
 
-test('paystack: ignores unrelated events, missing tenant binding, and other plans', () => {
+test('paystack: ignores unrelated events and other plans; ref-only events normalize unbound', () => {
   let { body, sig } = signed({ event: 'transfer.success', data: { id: 1, metadata: { tenantId: 't1' } } });
   assert.equal(provider.verifyAndNormalize(body, sig), null);
+  // No metadata.tenantId but a subscription ref: normalizes WITHOUT tenantId;
+  // the webhook router binds the tenant via the stored providerSubscriptionRef.
   ({ body, sig } = signed({ ...charge, data: { ...charge.data, metadata: {} } }));
+  const unbound = provider.verifyAndNormalize(body, sig);
+  assert.ok(unbound);
+  assert.equal(unbound.tenantId, undefined);
+  assert.equal(unbound.subscriptionRef, 'SUB_synth123');
+  // Neither metadata nor any ref: unattributable, rejected.
+  ({ body, sig } = signed({ event: 'subscription.not_renew', data: { metadata: {} } }));
   assert.equal(provider.verifyAndNormalize(body, sig), null);
   ({ body, sig } = signed({ ...charge, data: { ...charge.data, plan: { plan_code: 'PLN_other_product' } } }));
   assert.equal(provider.verifyAndNormalize(body, sig), null);
