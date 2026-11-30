@@ -8,7 +8,11 @@ export type NormalizedEventType =
   | 'subscription.payment_failed'
   | 'subscription.cancellation_scheduled'
   | 'subscription.cancelled'
-  | 'subscription.refunded';
+  | 'subscription.refunded'
+  /** Ack-only event (e.g. Paystack subscription.create): proves no payment,
+   *  must be 200-acked so the provider stops retrying, and must never reach
+   *  applyBillingEvent. Handled in the webhook router. */
+  | 'subscription.ignored';
 
 export interface NormalizedBillingEvent {
   eventId: string;
@@ -21,6 +25,11 @@ export interface NormalizedBillingEvent {
   subscriptionRef?: string;
   /** End of the paid-up period, when the event carries one. */
   periodEnd?: Date;
+  /** Customer identifiers from the provider payload, when present. Paystack
+   *  lifecycle events on the subscription object carry no tenant metadata, so
+   *  the webhook router uses these (and the stored ref) to bind the tenant. */
+  customerEmail?: string;
+  customerCode?: string;
   occurredAt: Date;
 }
 
