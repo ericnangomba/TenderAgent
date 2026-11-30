@@ -101,8 +101,8 @@ function defaultBillingProviders(config: FoundationConfig): BillingProvider[] {
   // Real provider first: when a Paystack secret is configured its webhook is
   // the only billing source; the mock stays a development tool.
   if (config.paystackSecretKey) {
-    const expectedAmount = config.plans.find((p) => p.id === 'standard_monthly')?.priceCentsZAR;
-    return [new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode, expectedAmount)];
+    const stdPlan = config.plans.find((p) => p.id === 'standard_monthly');
+    return [new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode, stdPlan?.priceCentsZAR, fetch, stdPlan?.id)];
   }
   if (config.mockBillingSecret) return [new MockBillingProvider(config.mockBillingSecret)];
   if (process.env.NODE_ENV === 'production') {
@@ -736,4 +736,4 @@ function applyReadyInvariant(app: BidApplication): void {
   };
 
   return { config, repos, originCheckMiddleware, sessionMiddleware, tenantWorkMiddleware, apiCacheHeaders, restoreReconciliationMiddleware, guardMiddleware, serpApiAccess, cloudLlmAccess, releaseConsumption, requireAuth, requireAdmin, isAdmin, adminRouter, router, webhookRouter };
-}
+                       }
