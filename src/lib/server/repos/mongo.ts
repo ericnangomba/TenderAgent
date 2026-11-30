@@ -106,6 +106,10 @@ export function createMongoRepos(): FoundationRepos {
     },
     entitlements: {
       async get(tenantId) { const d = await m.Entitlement.findById(tenantId).lean(); return d ? withKey<Entitlement>(d, 'tenantId', tenantId) : null; },
+      async getByProviderRef(provider, ref) {
+        const d = await m.Entitlement.findOne({ providerName: provider, providerSubscriptionRef: ref }).lean();
+        return d ? withKey<Entitlement>(d, 'tenantId', String((d as any)._id)) : null;
+      },
       async put(e: Entitlement) { await m.Entitlement.updateOne({ _id: e.tenantId }, { $set: { ...e } }, { upsert: true }); },
     },
     billingEvents: {
