@@ -139,6 +139,12 @@ export function createMemoryRepos(): FoundationRepos {
     },
     entitlements: {
       async get(tenantId) { const e = entitlements.get(tenantId); return e ? clone(e) : null; },
+      async getByProviderRef(provider, ref) {
+        for (const e of entitlements.values()) {
+          if (e.providerName === provider && e.providerSubscriptionRef === ref) return clone(e);
+        }
+        return null;
+      },
       async put(e) { entitlements.set(e.tenantId, clone(e)); },
     },
     billingEvents: {
