@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { AuthCard, AuthState } from './AuthCard';
 import { SampleAnalysisPreview } from './SampleAnalysisPreview';
 import { PrivacyNotice } from './PrivacyNotice';
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from '../lib/supportContact';
 import tenderAgentLogo from '../assets/tenderagentlogo-trimmed.png';
 
 interface Props {
@@ -108,6 +109,7 @@ export const Landing: React.FC<Props> = ({ onAuthChange }) => {
           <span className="text-xs text-stone-500">TenderAgent &middot; Built for South African SMEs</span>
           <span className="text-xs text-stone-400">
             <a href="#privacy" className="hover:text-stone-600 underline underline-offset-2">Privacy &amp; data handling</a>
+            {' '}&middot; <a href={SUPPORT_MAILTO} className="hover:text-stone-600 underline underline-offset-2">{SUPPORT_EMAIL}</a>
             {' '}&middot; Preferential Procurement Regulations, 2022
           </span>
         </div>

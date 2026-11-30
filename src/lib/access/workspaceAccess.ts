@@ -1,4 +1,5 @@
 /** UI guidance only. The server remains the access and usage authority. */
+import { SUPPORT_EMAIL } from '../supportContact';
 export interface WorkspaceAccount {
   beta?: { redeemAvailable: boolean; endsAt: string | null };
   accountDeletionAvailable?: boolean;
@@ -24,5 +25,5 @@ export function accessGuidance(account: WorkspaceAccount | null, failed = false)
     if (used < included) return { title: 'Free plan', body: `You have ${included - used} of ${included} free analyses left this month. Use public or synthetic tender documents only.` };
     return { title: `You have used your ${included} free analyses this month`, body: 'Your free analyses reset on the first of next month. A paid plan with more analyses is planned; payments are not connected yet, so no payment can be taken here.' };
   }
-  return { title: 'Please subscribe to get access to tools', body: 'Analysis tools need an active subscription. You can complete your company information now. Paid subscriptions are not connected yet, so no payment can be taken here. Contact the operator about access.' };
+  return { title: 'Please subscribe to get access to tools', body: `Analysis tools need an active subscription. You can complete your company information now. Paid subscriptions are not connected yet, so no payment can be taken here. Contact ${SUPPORT_EMAIL} about access.` };
 }

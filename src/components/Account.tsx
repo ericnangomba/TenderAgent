@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { LogOut, ShieldCheck, Building2, AlertCircle, CheckCircle2, KeyRound, Trash2 } from 'lucide-react';
 import { UpgradeOptions } from './UpgradeOptions';
 import type { WorkspaceAccount } from '../lib/access/workspaceAccess';
+import { SUPPORT_EMAIL, SUPPORT_MAILTO } from '../lib/supportContact';
 import type { AuthState } from './AuthCard';
 
 interface AccountProps {
@@ -227,9 +228,9 @@ export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange
       if (!res.ok) {
         const messages: Record<string, string> = {
           reauthentication_failed: 'Password not accepted. Nothing was deleted.',
-          billing_resolution_required: 'This account has external billing records. Resolve cancellation and record handling with support before deleting. Nothing was deleted.',
+          billing_resolution_required: `This account has external billing records. Resolve cancellation and record handling with support (${SUPPORT_EMAIL}) before deleting. Nothing was deleted.`,
           too_many_attempts: 'Too many attempts. Wait ten minutes and try again.',
-          deletion_outcome_unconfirmed: 'Deletion status could not be confirmed. Do not repeat it yet; ask support to check the account.',
+          deletion_outcome_unconfirmed: `Deletion status could not be confirmed. Do not repeat it yet; ask support (${SUPPORT_EMAIL}) to check the account.`,
         };
         setAccountDeleteError(messages[data.error] || 'Account deletion did not finish. Check your connection and account status before retrying.');
         return;
@@ -371,6 +372,7 @@ export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange
           <dl className={`mt-1 text-xs space-y-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
             <div className="flex gap-2"><dt className="w-20 shrink-0">User ID</dt><dd className="font-mono break-all">{auth.userId}</dd></div>
             <div className="flex gap-2"><dt className="w-20 shrink-0">Tenant ID</dt><dd className="font-mono break-all">{auth.tenantId}</dd></div>
+            <div className="flex gap-2"><dt className="w-20 shrink-0">Support</dt><dd className="break-all"><a className="underline underline-offset-2" href={SUPPORT_MAILTO}>{SUPPORT_EMAIL}</a></dd></div>
           </dl>
         </details>
       </div>
