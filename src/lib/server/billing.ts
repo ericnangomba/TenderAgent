@@ -6,7 +6,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { Router, raw } from 'express';
 import type { FoundationRepos, NormalizedBillingEvent } from './repos/types';
-import { applyBillingEvent } from './entitlement';
+import { applyBillingEvent, entitlementStatus } from './entitlement';
 
 export interface BillingProvider {
   name: string;
@@ -74,6 +74,12 @@ export class PaystackBillingProvider implements BillingProvider {
     private expectedAmountCents?: number,
     /** Injectable for deterministic tests; defaults to global fetch. */
     private fetchImpl: typeof fetch = fetch,
+    /**
+     * Internal plan id our plan code stands for (e.g. 'standard_monthly').
+     * Normalized events must carry the internal id: checkAccess looks plans
+     * up by it and would deny a paying account holding the provider's code.
+     */
+    private internalPlanId?: string,
   ) {}
 
   static sign(secret: string, rawBody: Buffer | string): string {
@@ -90,11 +96,13 @@ export class PaystackBillingProvider implements BillingProvider {
       const p = JSON.parse(rawBody.toString('utf8'));
       const event: string = p.event;
       const d = p.data || {};
-      // Tenant binding: checkout must pass metadata.tenantId when creating
-      // the subscription; a missing binding means we cannot attribute the
-      // event, so it is rejected rather than guessed.
+      // Tenant binding: checkout passes metadata.tenantId, but lifecycle
+      // events on the subscription object may not carry it; those are bound
+      // later via the stored subscription ref. An event with neither is
+      // unattributable and rejected rather than guessed.
       const tenantId = d.metadata?.tenantId;
-      if (typeof tenantId !== 'string' || !tenantId) return null;
+      const ref = d.subscription_code || d.subscription?.subscription_code || d.reference;
+      if ((typeof tenantId !== 'string' || !tenantId) && typeof ref !== 'string') return null;
       // Only events for our subscription plan; one-time charges or other
       // products are not subscription lifecycle signals for us.
       const plan = d.plan?.plan_code || d.plan_code || d.subscription?.plan?.plan_code;
@@ -104,9 +112,12 @@ export class PaystackBillingProvider implements BillingProvider {
       // validated charge.success may activate or renew.
       if (event === 'subscription.create') return null;
       const typeMap: Record<string, string> = {
+        // Paystack's documented event names: subscription.not_renew is the
+        // cancellation notice (access runs to period end); subscription.disable
+        // is final deactivation.
         'charge.success': 'subscription.renewed',
         'invoice.payment_failed': 'subscription.payment_failed',
-        'subscription.not_renewing': 'subscription.cancellation_scheduled',
+        'subscription.not_renew': 'subscription.cancellation_scheduled',
         'subscription.disable': 'subscription.cancelled',
       };
       const type = typeMap[event];
@@ -118,15 +129,14 @@ export class PaystackBillingProvider implements BillingProvider {
         if (this.expectedAmountCents === undefined || d.amount !== this.expectedAmountCents) return null;
         if (d.currency !== 'ZAR') return null;
       }
-      const ref = d.subscription_code || d.subscription?.subscription_code || d.reference;
       const idSeed = d.id ?? d.subscription_code ?? d.reference ?? d.customer?.customer_code;
       if (idSeed === undefined || idSeed === null) return null;
       return {
         eventId: `${event}:${idSeed}`,
         provider: this.name,
         type: type as NormalizedBillingEvent['type'],
-        tenantId,
-        planId: typeof plan === 'string' ? plan : undefined,
+        tenantId: typeof tenantId === 'string' && tenantId ? tenantId : undefined,
+        planId: plan && plan === this.planCode && this.internalPlanId ? this.internalPlanId : (typeof plan === 'string' ? plan : undefined),
         subscriptionRef: typeof ref === 'string' ? ref : undefined,
         periodEnd: d.next_payment_date ? new Date(d.next_payment_date) : undefined,
         occurredAt: d.paid_at ? new Date(d.paid_at) : new Date(),
@@ -139,7 +149,7 @@ export class PaystackBillingProvider implements BillingProvider {
    *  config-gated /billing/subscribe route; the tenant binding travels in
    *  metadata so the webhook activates the right account. */
   async initializeTransaction(email: string, tenantId: string, userId: string, callbackUrl?: string): Promise<{ authorization_url: string; reference: string }> {
-    const res = await fetch('https://api.paystack.co/transaction/initialize', {
+    const res = await this.fetchImpl('https://api.paystack.co/transaction/initialize', {
       method: 'POST',
       headers: { Authorization: `Bearer ${this.secret}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -199,12 +209,27 @@ export function createWebhookRouter(providers: BillingProvider[], repos: Foundat
         return;
       }
       const signature = req.headers[provider.signatureHeaderName];
-      const evt = provider.verifyAndNormalize(
+      let evt = provider.verifyAndNormalize(
         req.body as Buffer,
         Array.isArray(signature) ? signature[0] : signature,
       );
       if (!evt) {
         res.status(401).json({ success: false, error: 'invalid_signature_or_payload' });
+        return;
+      }
+      // Tenant binding fallback: lifecycle events on the subscription object
+      // may carry no metadata.tenantId; bind via the subscription ref stored
+      // when the paid charge activated the entitlement.
+      if (!evt.tenantId && evt.subscriptionRef) {
+        try {
+          const bound = await repos.entitlements.getByProviderRef(provider.name, evt.subscriptionRef);
+          if (bound) evt = { ...evt, tenantId: bound.tenantId };
+        } catch { /* fall through to the unbound ack */ }
+      }
+      if (!evt.tenantId) {
+        // Verified but unattributable (e.g. a subscription created before the
+        // ref was stored). Ack so the provider stops retrying; applies nothing.
+        res.json({ success: true, applied: false, reason: 'tenant_unbound' });
         return;
       }
       let result;
@@ -285,12 +310,16 @@ export function createBillingApiRouter(config: FoundationConfig, repos: Foundati
         res.status(503).json({ success: false, error: 'payments_not_configured' });
         return;
       }
+      // Gate on the EFFECTIVE status (lazy expiry + campaign rules), not the
+      // stored row: a lapsed or ended-comp account keeps raw status 'active'
+      // but has no entitlement left, and must be able to convert to paid.
       const existing = await repos.entitlements.get(user.tenantId);
-      if (existing && (existing.status === 'active' || existing.status === 'past_due')) {
+      const existingStatus = existing ? entitlementStatus(existing, config) : 'none';
+      if (existingStatus === 'active' || existingStatus === 'past_due') {
         res.status(409).json({ success: false, error: 'already_subscribed' });
         return;
       }
-      const provider = new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode);
+      const provider = new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode, undefined, fetchImpl);
       const callbackUrl = config.publicOrigin ? `${config.publicOrigin}/?billing=return` : undefined;
       const checkout = await provider.initializeTransaction(user.email, user.tenantId, user.id, callbackUrl);
       res.json({ success: true, authorization_url: checkout.authorization_url, reference: checkout.reference });
