@@ -236,3 +236,154 @@ test('webhook HTTP (paystack): subscription.create alone cannot activate; only a
     assert.equal(forged.status, 401);
   } finally { await stopTestApp(app); }
 });
+
+test('webhook HTTP (paystack): first paid charge activates a usable Standard plan (plan/provider carried on renewed)', async () => {
+  const { PaystackBillingProvider } = await import('../src/lib/server/billing');
+  const SECRET = 'sk_test_synthetic';
+  const provider = new PaystackBillingProvider(SECRET, 'PLN_synthetic', 25000, fetch, 'standard_monthly');
+  const app = await startTestApp(CFG, undefined, undefined, undefined, [provider]);
+  try {
+    const { tenantId, cookie } = await signup(app.baseUrl, 'first-charge@example.invalid');
+    const body = JSON.stringify({
+      event: 'charge.success',
+      data: {
+        id: 900,
+        amount: 25000,
+        currency: 'ZAR',
+        plan: { plan_code: 'PLN_synthetic' },
+        subscription_code: 'SUB_first',
+        metadata: { tenantId },
+        paid_at: new Date().toISOString(),
+        next_payment_date: new Date(Date.now() + 30 * 864e5).toISOString(),
+      },
+    });
+    const res = await fetch(`${app.baseUrl}/api/billing/webhook/paystack`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-paystack-signature': PaystackBillingProvider.sign(SECRET, body) },
+      body,
+    });
+    assert.equal((await res.json()).applied, true);
+    const ent = await app.foundation.repos.entitlements.get(tenantId);
+    assert.equal(ent!.status, 'active');
+    assert.equal(ent!.planId, 'standard_monthly');
+    assert.equal(ent!.providerName, 'paystack');
+    assert.equal(ent!.providerSubscriptionRef, 'SUB_first');
+    // The paying account is usable from the first charge: its own plan's
+    // allowances, not the freemium baseline.
+    const acctRes = await fetch(`${app.baseUrl}/api/account`, { headers: { cookie } });
+    const acct = (await acctRes.json()).account;
+    assert.equal(acct.entitlement.effectiveStatus, 'active');
+    assert.deepEqual(acct.allowances, { includedAnalyses: 60, includedSerpapiLookups: 30 });
+    assert.equal(acct.freemium, null);
+  } finally { await stopTestApp(app); }
+});
+
+test('subscribe gate uses effective status: lapsed paid and ended-comp accounts convert, in-grace past_due still 409', async () => {
+  const initFetch = paystackFetch({ status: true, data: { authorization_url: 'https://checkout.example/pay', reference: 'TA-REF-INIT' } });
+  const app = await startTestApp(CFG, undefined, undefined, initFetch);
+  try {
+    const now = Date.now();
+    const seedAndSubscribe = async (email: string, ent: Record<string, unknown>) => {
+      const { cookie, tenantId } = await signup(app.baseUrl, email);
+      const t = new Date();
+      await app.foundation.repos.entitlements.put({
+        tenantId,
+        planId: 'standard_monthly',
+        status: 'active',
+        currentPeriodEnd: new Date(now + 30 * 864e5),
+        cancelAtPeriodEnd: false,
+        providerName: 'paystack',
+        providerSubscriptionRef: 'SUB_seed',
+        refundedAt: null,
+        lastEventAt: t,
+        lastEventId: 'seed:1',
+        updatedAt: t,
+        ...ent,
+      } as never);
+      return fetch(`${app.baseUrl}/api/billing/subscribe`, { method: 'POST', headers: { cookie } });
+    };
+    // Lapsed paid (cancel-at-period-end reached): may subscribe again.
+    const lapsed = await seedAndSubscribe('lapsed@example.invalid', { currentPeriodEnd: new Date(now - 10 * 864e5), cancelAtPeriodEnd: true });
+    assert.equal(lapsed.status, 200);
+    assert.equal((await lapsed.json()).authorization_url, 'https://checkout.example/pay');
+    // Ended operator comp (raw row still 'active'): must convert to paid.
+    const comp = await seedAndSubscribe('comp@example.invalid', { planId: 'test_cohort', providerName: 'operator_comp', providerSubscriptionRef: null, currentPeriodEnd: new Date(now - 864e5), cancelAtPeriodEnd: true });
+    assert.equal(comp.status, 200);
+    assert.equal((await comp.json()).authorization_url, 'https://checkout.example/pay');
+    // In-grace past_due: still blocked from a second checkout.
+    const grace = await seedAndSubscribe('grace@example.invalid', { status: 'past_due', currentPeriodEnd: new Date(now - 864e5) });
+    assert.equal(grace.status, 409);
+    assert.equal((await grace.json()).error, 'already_subscribed');
+  } finally { await stopTestApp(app); }
+});
+
+test('webhook HTTP (paystack): subscription.not_renew schedules cancellation, subscription.disable cancels', async () => {
+  const { PaystackBillingProvider } = await import('../src/lib/server/billing');
+  const SECRET = 'sk_test_synthetic';
+  const provider = new PaystackBillingProvider(SECRET, 'PLN_synthetic', 25000, fetch, 'standard_monthly');
+  const app = await startTestApp(CFG, undefined, undefined, undefined, [provider]);
+  try {
+    const { tenantId } = await signup(app.baseUrl, 'cancel-flow@example.invalid');
+    const post = async (payload: object) => {
+      const body = JSON.stringify(payload);
+      const res = await fetch(`${app.baseUrl}/api/billing/webhook/paystack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-paystack-signature': PaystackBillingProvider.sign(SECRET, body) },
+        body,
+      });
+      return res.json();
+    };
+    // Activate via first paid charge.
+    const charge = await post({ event: 'charge.success', data: { id: 950, amount: 25000, currency: 'ZAR', plan: { plan_code: 'PLN_synthetic' }, subscription_code: 'SUB_cancel', metadata: { tenantId }, paid_at: new Date().toISOString(), next_payment_date: new Date(Date.now() + 30 * 864e5).toISOString() } });
+    assert.equal(charge.applied, true);
+    // Cancellation notice (Paystack's documented name: subscription.not_renew):
+    // access runs to period end.
+    const notRenew = await post({ event: 'subscription.not_renew', data: { subscription_code: 'SUB_cancel', metadata: { tenantId }, status: 'active' } });
+    assert.equal(notRenew.applied, true);
+    let ent = await app.foundation.repos.entitlements.get(tenantId);
+    assert.equal(ent!.status, 'active');
+    assert.equal(ent!.cancelAtPeriodEnd, true);
+    // Final deactivation cancels outright.
+    const disable = await post({ event: 'subscription.disable', data: { subscription_code: 'SUB_cancel', metadata: { tenantId }, status: 'complete' } });
+    assert.equal(disable.applied, true);
+    ent = await app.foundation.repos.entitlements.get(tenantId);
+    assert.equal(ent!.status, 'cancelled');
+  } finally { await stopTestApp(app); }
+});
+
+test('webhook HTTP (paystack): lifecycle events without tenant metadata bind via stored subscription ref', async () => {
+  const { PaystackBillingProvider } = await import('../src/lib/server/billing');
+  const SECRET = 'sk_test_synthetic';
+  const provider = new PaystackBillingProvider(SECRET, 'PLN_synthetic', 25000, fetch, 'standard_monthly');
+  const app = await startTestApp(CFG, undefined, undefined, undefined, [provider]);
+  try {
+    const { tenantId } = await signup(app.baseUrl, 'ref-bind@example.invalid');
+    const post = async (payload: object) => {
+      const body = JSON.stringify(payload);
+      const res = await fetch(`${app.baseUrl}/api/billing/webhook/paystack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-paystack-signature': PaystackBillingProvider.sign(SECRET, body) },
+        body,
+      });
+      return res.json();
+    };
+    // Activate via first paid charge (carries metadata.tenantId), which stores
+    // the subscription ref on the entitlement.
+    const charge = await post({ event: 'charge.success', data: { id: 970, amount: 25000, currency: 'ZAR', plan: { plan_code: 'PLN_synthetic' }, subscription_code: 'SUB_noref', metadata: { tenantId }, paid_at: new Date().toISOString(), next_payment_date: new Date(Date.now() + 30 * 864e5).toISOString() } });
+    assert.equal(charge.applied, true);
+    // Paystack's subscription lifecycle payloads may lack metadata: bind via ref.
+    const notRenew = await post({ event: 'subscription.not_renew', data: { subscription_code: 'SUB_noref', status: 'active' } });
+    assert.equal(notRenew.applied, true);
+    let ent = await app.foundation.repos.entitlements.get(tenantId);
+    assert.equal(ent!.status, 'active');
+    assert.equal(ent!.cancelAtPeriodEnd, true);
+    const disable = await post({ event: 'subscription.disable', data: { subscription_code: 'SUB_noref', status: 'complete' } });
+    assert.equal(disable.applied, true);
+    ent = await app.foundation.repos.entitlements.get(tenantId);
+    assert.equal(ent!.status, 'cancelled');
+    // Unknown ref: acked, applied nothing, never retried into a poison loop.
+    const unknown = await post({ event: 'subscription.disable', data: { subscription_code: 'SUB_unknown', status: 'complete' } });
+    assert.equal(unknown.applied, false);
+    assert.equal(unknown.reason, 'tenant_unbound');
+  } finally { await stopTestApp(app); }
+});
