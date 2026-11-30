@@ -404,6 +404,24 @@ export function createPostgresRepos(pool: PoolLike, tenantConstraintsReady = fal
           updatedAt: asDate(r.updated_at),
         };
       },
+      async getByProviderRef(provider: string, ref: string) {
+        const { rows } = await pool.query('SELECT * FROM foundation_entitlements WHERE provider_name = $1 AND provider_subscription_ref = $2', [provider, ref]);
+        const r = rows[0];
+        if (!r) return null;
+        return {
+          tenantId: r.tenant_id,
+          planId: r.plan_id,
+          status: r.status,
+          currentPeriodEnd: asDateOrNull(r.current_period_end),
+          cancelAtPeriodEnd: Boolean(r.cancel_at_period_end),
+          providerName: r.provider_name,
+          providerSubscriptionRef: r.provider_subscription_ref,
+          refundedAt: asDateOrNull(r.refunded_at),
+          lastEventAt: asDateOrNull(r.last_event_at),
+          lastEventId: r.last_event_id ?? null,
+          updatedAt: asDate(r.updated_at),
+        };
+      },
       async put(e: Entitlement) {
         await pool.query(
           `INSERT INTO foundation_entitlements
