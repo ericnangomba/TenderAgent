@@ -14,6 +14,10 @@ export interface BillingProvider {
   signatureHeaderName: string;
   /** Verifies the raw request body and returns the normalized event, or null on bad signature/payload. */
   verifyAndNormalize(rawBody: Buffer, signatureHeader: string | undefined): NormalizedBillingEvent | null;
+  /** Optional: look up the customer's subscription code via the provider API.
+   *  Used after a paid charge whose payload carried no subscription_code so
+   *  later subscription-object events can bind by the stored ref. */
+  fetchSubscriptionCode?(customerCode: string): Promise<string | null>;
 }
 
 const VALID_TYPES = new Set([
@@ -61,8 +65,11 @@ export class MockBillingProvider implements BillingProvider {
  * x-paystack-signature header (https://paystack.com/docs/payments/webhooks/).
  * Event mapping covers the subscription lifecycle TenderAgent needs for the
  * R250/month plan; anything else is ignored (acked, not applied).
- * Prepared from Paystack's published docs only - no merchant account exists
- * yet, so no live payload has been observed; field names come from the docs.
+ * Field names verified against live test-mode webhook deliveries on
+ * 2026-11-30 (charge.success, subscription.create, subscription.not_renew):
+ * charge.success carries metadata.tenantId but no subscription_code, and
+ * subscription-object events carry subscription_code + customer but no
+ * metadata.tenantId.
  */
 export class PaystackBillingProvider implements BillingProvider {
   name = 'paystack';
@@ -109,8 +116,22 @@ export class PaystackBillingProvider implements BillingProvider {
       // subscription.create carries NO proof of payment and is therefore never
       // an activation signal here: per Paystack's subscription docs the first
       // paid charge emits charge.success alongside it, and only a financially
-      // validated charge.success may activate or renew.
-      if (event === 'subscription.create') return null;
+      // validated charge.success may activate or renew. It still normalizes
+      // to an ack-only event so the router can 200 it; returning null here
+      // produced a 401, which made Paystack retry a no-op event ten times.
+      if (event === 'subscription.create') {
+        const createSeed = d.subscription_code ?? d.id ?? d.customer?.customer_code;
+        if (createSeed === undefined || createSeed === null) return null;
+        return {
+          eventId: `${event}:${createSeed}`,
+          provider: this.name,
+          type: 'subscription.ignored',
+          subscriptionRef: typeof ref === 'string' ? ref : undefined,
+          customerEmail: typeof d.customer?.email === 'string' ? d.customer.email : undefined,
+          customerCode: typeof d.customer?.customer_code === 'string' ? d.customer.customer_code : undefined,
+          occurredAt: new Date(),
+        };
+      }
       const typeMap: Record<string, string> = {
         // Paystack's documented event names: subscription.not_renew is the
         // cancellation notice (access runs to period end); subscription.disable
@@ -138,6 +159,8 @@ export class PaystackBillingProvider implements BillingProvider {
         tenantId: typeof tenantId === 'string' && tenantId ? tenantId : undefined,
         planId: plan && plan === this.planCode && this.internalPlanId ? this.internalPlanId : (typeof plan === 'string' ? plan : undefined),
         subscriptionRef: typeof ref === 'string' ? ref : undefined,
+        customerEmail: typeof d.customer?.email === 'string' ? d.customer.email : undefined,
+        customerCode: typeof d.customer?.customer_code === 'string' ? d.customer.customer_code : undefined,
         periodEnd: d.next_payment_date ? new Date(d.next_payment_date) : undefined,
         occurredAt: d.paid_at ? new Date(d.paid_at) : new Date(),
       };
@@ -145,6 +168,25 @@ export class PaystackBillingProvider implements BillingProvider {
       return null;
     }
   }
+  /** Look up the customer's subscription code (GET /subscription?customer=).
+   *  charge.success in test mode carries no subscription_code, so this fills
+   *  the bound ref after activation; any failure returns null and the
+   *  customer-email binding still covers later lifecycle events. */
+  async fetchSubscriptionCode(customerCode: string): Promise<string | null> {
+    try {
+      const res = await this.fetchImpl(`https://api.paystack.co/subscription?customer=${encodeURIComponent(customerCode)}`, {
+        headers: { Authorization: `Bearer ${this.secret}` },
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.status || !Array.isArray(body?.data)) return null;
+      const subs = body.data.filter((s: any) => typeof s?.subscription_code === 'string');
+      const active = subs.find((s: any) => s.status === 'active' || s.status === 'non-renewing') || subs[0];
+      return active ? active.subscription_code : null;
+    } catch {
+      return null;
+    }
+  }
+
   /** Start a hosted checkout for the configured plan. Called only from the
    *  config-gated /billing/subscribe route; the tenant binding travels in
    *  metadata so the webhook activates the right account. */
@@ -217,6 +259,12 @@ export function createWebhookRouter(providers: BillingProvider[], repos: Foundat
         res.status(401).json({ success: false, error: 'invalid_signature_or_payload' });
         return;
       }
+      if (evt.type === 'subscription.ignored') {
+        // Verified but carrying no payment proof (e.g. subscription.create):
+        // 200 so the provider stops retrying; nothing is applied or recorded.
+        res.json({ success: true, applied: false, reason: 'ignored_no_payment_proof' });
+        return;
+      }
       // Tenant binding fallback: lifecycle events on the subscription object
       // may carry no metadata.tenantId; bind via the subscription ref stored
       // when the paid charge activated the entitlement.
@@ -224,6 +272,15 @@ export function createWebhookRouter(providers: BillingProvider[], repos: Foundat
         try {
           const bound = await repos.entitlements.getByProviderRef(provider.name, evt.subscriptionRef);
           if (bound) evt = { ...evt, tenantId: bound.tenantId };
+        } catch { /* fall through to the unbound ack */ }
+      }
+      // Second fallback: subscription-object events carry the customer email
+      // the checkout itself supplied at initialize, verified by the webhook
+      // signature - enough to bind the tenant that owns that account.
+      if (!evt.tenantId && evt.customerEmail) {
+        try {
+          const u = await repos.users.getByEmail(evt.customerEmail.toLowerCase());
+          if (u) evt = { ...evt, tenantId: u.tenantId };
         } catch { /* fall through to the unbound ack */ }
       }
       if (!evt.tenantId) {
@@ -239,6 +296,21 @@ export function createWebhookRouter(providers: BillingProvider[], repos: Foundat
           res.json({ success: true, applied: false, reason: 'tenant_missing' }); return;
         }
         res.status(503).json({ success: false, error: 'billing_event_failed' }); return;
+      }
+      // A paid charge whose payload carried no subscription_code (Paystack
+      // test mode) leaves the payment reference stored as the bound ref, and
+      // later subscription-object events cannot bind by it. Fetch the SUB_
+      // code once and store it as the ref; best-effort - the customer-email
+      // binding above covers the events even when this lookup fails.
+      if (result.applied && evt.type === 'subscription.renewed' && evt.customerCode
+        && evt.subscriptionRef && !evt.subscriptionRef.startsWith('SUB_')
+        && typeof provider.fetchSubscriptionCode === 'function') {
+        try {
+          const subCode = await provider.fetchSubscriptionCode(evt.customerCode);
+          if (subCode && subCode !== evt.subscriptionRef) {
+            await repos.entitlements.put({ ...result.entitlement, providerSubscriptionRef: subCode });
+          }
+        } catch { /* activation already applied; the alias is best-effort */ }
       }
       // Always 200 on a verified event - duplicates and stale events are safe,
       // and providers retry on non-2xx.
