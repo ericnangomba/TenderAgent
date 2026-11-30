@@ -14,7 +14,9 @@ export interface NormalizedBillingEvent {
   eventId: string;
   provider: string;
   type: NormalizedEventType;
-  tenantId: string;
+  /** May be absent when the payload carries no tenant metadata; the webhook
+   *  router then binds the tenant via the stored providerSubscriptionRef. */
+  tenantId?: string;
   planId?: string;
   subscriptionRef?: string;
   /** End of the paid-up period, when the event carries one. */
@@ -162,6 +164,9 @@ export interface FoundationRepos {
   };
   entitlements: {
     get(tenantId: string): Promise<Entitlement | null>;
+    /** Tenant binding fallback for provider events that carry no tenant
+     *  metadata (e.g. Paystack subscription lifecycle events). */
+    getByProviderRef(provider: string, ref: string): Promise<Entitlement | null>;
     put(e: Entitlement): Promise<void>;
   };
   billingEvents: {
