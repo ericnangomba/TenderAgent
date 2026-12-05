@@ -168,6 +168,24 @@ export function portalDateToIso(value: unknown): string | null {
   return Number.isNaN(ms) ? null : new Date(ms).toISOString();
 }
 
+const GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Public document links only: id + extension + name. Uploader fields (an email) are never copied. */
+export function portalDocuments(list: any): { title: string; url: string }[] {
+  if (!Array.isArray(list)) return [];
+  const out: { title: string; url: string }[] = [];
+  for (const d of list) {
+    if (!d || d.active === false || typeof d.supportDocumentID !== 'string' || !GUID_RE.test(d.supportDocumentID)) continue;
+    const ext = /^\.[a-z0-9]{2,5}$/i.test(String(d.extension || '')) ? String(d.extension).toLowerCase() : '';
+    const name = clean(d.fileName) || `${d.supportDocumentID}${ext}`;
+    out.push({
+      title: name,
+      url: `${PORTAL_BASE}/Home/Download?blobName=${d.supportDocumentID}${ext}&downloadedFileName=${encodeURIComponent(name)}`
+    });
+  }
+  return out;
+}
+
 export function mapPortalRow(row: any, now: Date): OcdsTenderRecord | null {
   if (!row || row.id == null) return null;
   const closing = portalDateToIso(row.closing_Date);
@@ -185,7 +203,7 @@ export function mapPortalRow(row: any, now: Date): OcdsTenderRecord | null {
     cidbGradingRequired: findCidbGrade(description),
     rawTextExcerpt: description,
     sourceUrl: `${PORTAL_BASE}/Home/opportunities?id=${encodeURIComponent(String(row.id))}`,
-    documents: [],
+    documents: portalDocuments(row.supportDocument),
     publishedAt: portalDateToIso(row.date_Published),
     requirementsKnown: false,
     source: PORTAL_SOURCE_LABEL

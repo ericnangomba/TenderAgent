@@ -53,6 +53,8 @@ export interface IDiscoveredLead {
   csdMandatory: boolean;
   cidbGrading?: string;
   rawSampleText?: string;
+  /** Public documents the portal lists for this tender. */
+  documentCount?: number;
 }
 
 export interface IUserProfile {
