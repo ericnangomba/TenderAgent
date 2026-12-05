@@ -5,6 +5,7 @@ import { GoogleGenAI } from '@google/genai';
 import { redactPii } from '../utils/redactPii';
 import { ISentrySpanRecord, IBidResponseSkeleton, IUserProfile, IOpenLlmConfig } from '../types/tender';
 import { generateBidResponseSkeleton } from '../utils/skeletonGenerator';
+import { findSourceClauses } from '../utils/sourceClauses';
 import { isRawPdfString, parseRawPdfString } from '../services/documentParser';
 
 // Initialize Sentry tracing if DSN provided or configure local tracing harness
@@ -579,6 +580,8 @@ export async function executeRfpPipeline({
         : extractedData.points === '80/20' ? { priceWeight: 80, specificGoalsWeight: 20 } : {})
     },
     rawTextExcerpt: sanitizedText.slice(0, 2000),
+    // Verbatim passages (from the redacted text) behind each reported requirement.
+    sourceClauses: findSourceClauses(sanitizedText),
     createdAt: new Date()
   };
 

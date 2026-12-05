@@ -5,6 +5,7 @@ import {
   AlertCircle, Sparkles, Terminal, FileCode, Check, ShieldCheck, FileSearch
 , MinusCircle } from 'lucide-react';
 import { SAMPLE_TENDERS } from '../lib/data/sampleTenders';
+import { findSourceClauses, ClauseKey } from '../lib/utils/sourceClauses';
 import { ITender, IUserProfile, ISentrySpanRecord, IBidResponseSkeleton } from '../lib/types/tender';
 
 interface RfpAnalyzerProps {
@@ -263,6 +264,37 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
   } : null;
 
   // Check SME eligibility against extracted requirements
+  // Source proof: server-provided clauses, or derived from the shown excerpt for sample tenders.
+  const clauses = extractedData
+    ? (extractedData.sourceClauses ?? findSourceClauses(extractedData.rawTextExcerpt || ''))
+    : {};
+  const [openClause, setOpenClause] = useState<string | null>(null);
+  const renderProof = (key: ClauseKey, label: string) => {
+    const c = clauses[key];
+    const isOpen = openClause === key;
+    return (
+      <div className="-mt-1.5 mb-0.5 px-2.5" data-testid={`proof-${key}`}>
+        <button
+          type="button"
+          onClick={() => setOpenClause(isOpen ? null : key)}
+          aria-expanded={isOpen}
+          className="text-[11px] font-medium text-emerald-700 hover:underline dark:text-emerald-400"
+        >
+          {isOpen ? 'Hide source' : 'Show source'}
+        </button>
+        {isOpen && (
+          c ? (
+            <blockquote className={`mt-1 border-l-2 border-emerald-500 pl-2.5 py-1 text-[11px] leading-relaxed ${isDarkMode ? 'text-slate-300 bg-slate-900' : 'text-slate-700 bg-emerald-50/60'}`}>
+              <span className="italic">"{c.clause}"</span>
+              <div className="mt-0.5 text-[10px] text-slate-500">{label}{c.page ? ` - page ${c.page}` : ' - page not available'}</div>
+            </blockquote>
+          ) : (
+            <div className="mt-1 text-[11px] text-slate-500">No matching passage found in the text shown. Check the tender's own returnables list.</div>
+          )
+        )}
+      </div>
+    );
+  };
   const isCsdOk = Boolean(userProfile.csdNumber);
   const isSarsOk = Boolean(userProfile.taxComplianceStatusPin);
   const isBbbeeOk = Boolean(userProfile.bbbeeLevel >= 1 && userProfile.bbbeeLevel <= 4);
@@ -755,6 +787,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
                     </span>
                     )}
                   </div>
+                  {listed?.csd && renderProof('csd','CSD requirement')}
 
                   {/* SARS */}
                   <div className={`flex items-center justify-between p-2.5 rounded border text-xs ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
@@ -773,6 +806,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
                     </span>
                     )}
                   </div>
+                  {listed?.sars && renderProof('sars','SARS requirement')}
 
                   {/* B-BBEE */}
                   <div className={`flex items-center justify-between p-2.5 rounded border text-xs ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
@@ -791,6 +825,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
                     </span>
                     )}
                   </div>
+                  {listed?.bbbee && renderProof('bbbee','B-BBEE requirement')}
 
                   {/* CIDB */}
                   <div className={`flex items-center justify-between p-2.5 rounded border text-xs ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
@@ -806,6 +841,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
                       {listed?.cidb || 'Not listed - check returnables'}
                     </span>
                   </div>
+                  {listed?.cidb && renderProof('cidb','CIDB requirement')}
 
                   {/* COIDA */}
                   <div className={`flex items-center justify-between p-2.5 rounded border text-xs ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'
@@ -821,6 +857,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
                       {listed?.coida ? 'Listed by tender' : 'Not listed - check returnables'}
                     </span>
                   </div>
+                  {listed?.coida && renderProof('coida','COIDA requirement')}
                 </div>
               </div>
 
