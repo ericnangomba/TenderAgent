@@ -77,16 +77,16 @@ test('auth endpoints are rate limited', async () => {
   }
 });
 
-test('signed-out demo gets the sample feed, never a live SerpApi lookup', async () => {
+test('signed-out demo gets an empty feed, never a live SerpApi lookup', async () => {
   const demo = await startTestApp({ authRequired: false });
   try {
     process.env.SERPAPI_API_KEY = 'fake-key-that-must-not-be-used';
     const res = await fetch(`${demo.baseUrl}/api/scrape`);
     const body = await res.json();
     assert.equal(res.status, 200);
-    assert.match(body.source, /Sample tender feed/);
+    assert.match(body.source, /No live tender feed/);
     assert.equal(body.isLiveEtendersPortal, false);
-    assert.ok(body.leads.every((l: any) => l.id.startsWith('lead-etender-')));
+    assert.equal(body.leads.length, 0, 'no fixture tenders are served');
   } finally {
     delete process.env.SERPAPI_API_KEY;
     await stopTestApp(demo);

@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Search, Globe, ExternalLink, Calendar, MapPin, Building, Tag, CheckCircle2, RefreshCw, ArrowRight, ShieldCheck, Clock, Flame } from 'lucide-react';
 import { IDiscoveredLead, ITender } from '../lib/types/tender';
-import { fetchSouthAfricanTenders, getCuratedLeads } from '../lib/services/serpDiscovery';
+import { fetchSouthAfricanTenders } from '../lib/services/serpDiscovery';
 import { MorningShortlist } from './MorningShortlist';
 
 interface TenderDiscoveryProps {
@@ -18,9 +18,9 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
   const [query, setQuery] = useState('');
   const [selectedProvince, setSelectedProvince] = useState('All Provinces');
   const [selectedCategory, setSelectedCategory] = useState('All Categories');
-  const [leads, setLeads] = useState<IDiscoveredLead[]>(() => getCuratedLeads());
+  const [leads, setLeads] = useState<IDiscoveredLead[]>([]);
   const [isLoading, setIsLoading] = useState(false);
-  const [sourceNote, setSourceNote] = useState('National Treasury eTenders (etenders.gov.za & Western Cape)');
+  const [sourceNote, setSourceNote] = useState('');
 
   const [syncStatus, setSyncStatus] = useState<any>(null);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
@@ -117,31 +117,15 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
     return l.category === selectedCategory;
   });
 
-  // Calculate urgency string helper
+  // Urgency badge computed from the real closing date (no hardcoded labels).
   const getUrgencyTag = (lead: IDiscoveredLead) => {
-    const text = (lead.title + ' ' + lead.department).toLowerCase();
-    if (text.includes('grass cutting') || text.includes('buffeljagsrivier') || text.includes('suurbraak') || text.includes('barrydale')) {
-      return { days: 'in 8 days', isUrgent: true, label: 'Closes in 8 days • High Urgency' };
-    }
-    if (text.includes('turbine') || text.includes('ventilator') || text.includes('agulhas')) {
-      return { days: 'in 15 days', isUrgent: true, label: 'Closes in 15 days' };
-    }
-    if (text.includes('radio') || text.includes('gmt') || text.includes('communication')) {
-      return { days: 'in 33 days', isUrgent: false, label: 'Closes in 33 days' };
-    }
-    if (text.includes('insurance') || text.includes('drakenstein') || text.includes('informal settlement')) {
-      return { days: 'in 35 days', isUrgent: false, label: 'Closes in 35 days' };
-    }
-    if (text.includes('recruitment') || text.includes('dotp-adv') || text.includes('personnel')) {
-      return { days: 'in 37 days', isUrgent: false, label: 'Closes in 37 days' };
-    }
-    if (text.includes('fire') || text.includes('protection') || text.includes('theewaterskloof')) {
-      return { days: 'in 42 days', isUrgent: false, label: 'Closes in 42 days' };
-    }
-    if (text.includes('tactical')) {
-      return { days: 'in 49 days', isUrgent: false, label: 'Closes in 49 days' };
-    }
-    return null;
+    const closing = new Date(lead.closingDate.length <= 10 ? `${lead.closingDate}T23:59:59Z` : lead.closingDate);
+    if (Number.isNaN(closing.getTime())) return null;
+    const days = Math.ceil((closing.getTime() - Date.now()) / (24 * 60 * 60 * 1000));
+    if (days < 0) return { days: 'closed', isUrgent: false, label: 'Closed' };
+    const when = days === 0 ? 'today' : `in ${days} day${days === 1 ? '' : 's'}`;
+    if (days <= 10) return { days: when, isUrgent: true, label: `Closes ${when} \u2022 High Urgency` };
+    return { days: when, isUrgent: false, label: `Closes ${when}` };
   };
 
   return (
@@ -162,15 +146,9 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
               <h2 className={`text-base sm:text-lg font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
                 South African eTender Discovery Feed
               </h2>
-              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-semibold dark:bg-slate-800 dark:text-emerald-400 dark:border-slate-700">
-                Live etenders.gov.za Portal Sync
-              </span>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 dark:bg-blue-950 dark:text-blue-300 dark:border-blue-800">
-                10 Western Cape Tenders Live
-              </span>
             </div>
             <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-600'} leading-relaxed`}>
-              Aggregating live tenders directly from the National Treasury eTenders portal (etenders.gov.za), Western Cape Government, Drakenstein Municipality, Swellendam, Cape Agulhas, and GMT.
+              Public tender notices for your account appear here. Nothing is shown until a real tender source is connected; this feed does not read etenders.gov.za directly.
             </p>
           </div>
 
@@ -181,7 +159,7 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
               className="flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition-colors shadow-xs"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
-              <span>{isSyncing ? 'Syncing eTenders...' : 'Sync Live etenders.gov.za'}</span>
+              <span>{isSyncing ? 'Checking...' : 'Check for tenders'}</span>
             </button>
             <button
               onClick={fetchLeads}
@@ -202,12 +180,9 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
             <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
               <span>
-                Synced with <strong>etenders.gov.za</strong> • Loaded <strong>{syncStatus.syncedCount}</strong> public notices (<strong>{syncStatus.westernCapeCount || 10} Western Cape</strong> active).
+                Checked • Loaded <strong>{syncStatus.syncedCount}</strong> public notices.
               </span>
             </div>
-            <span className="text-[10px] text-emerald-600 font-mono hidden sm:inline">
-              Status 200 OK
-            </span>
           </div>
         )}
 
@@ -293,9 +268,16 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
         </div>
         <div className="flex items-center gap-1.5 text-slate-400">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-          <span className="hidden sm:inline">CSD MAAA Verification Enforced</span>
+          <span className="hidden sm:inline">Requirements checked against your profile</span>
         </div>
       </div>
+
+      {filteredLeads.length === 0 && !isLoading && (
+        <div className={`border rounded-xl p-6 text-center text-xs ${isDarkMode ? 'bg-slate-900 border-slate-800 text-slate-400' : 'bg-white border-slate-200 text-slate-600'}`}>
+          <p className={`font-semibold mb-1 ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>No tenders to show yet</p>
+          <p>Live tender sync is part of the paid plan. You can still upload a public tender document in the RFP Analyzer.</p>
+        </div>
+      )}
 
       {/* Tender Lead Cards List */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

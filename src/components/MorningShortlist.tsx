@@ -54,7 +54,18 @@ export const MorningShortlist: React.FC<MorningShortlistProps> = ({ signedIn, on
   }, [signedIn]);
 
   if (!signedIn) return null;
-  if (!loaded || items.length === 0) return null;
+  if (!loaded) return null;
+  if (items.length === 0) {
+    return (
+      <div className={`${isDarkMode ? 'bg-slate-900 border-slate-800 text-slate-400' : 'bg-white border-slate-200 shadow-sm text-slate-600'} border rounded-xl p-4 sm:p-6 text-xs`}>
+        <div className="flex items-center gap-2 mb-1">
+          <Sunrise className="w-5 h-5 text-amber-500" />
+          <h3 className={`text-sm sm:text-base font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Morning Shortlist</h3>
+        </div>
+        <p>Nothing to rank yet. Open tenders will appear here, ranked against your company profile, once a tender sync has run for your account.</p>
+      </div>
+    );
+  }
 
   const top = items.slice(0, 5);
 
