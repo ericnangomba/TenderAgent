@@ -42,7 +42,8 @@ export interface ShortlistProfile {
   province?: string;
 }
 
-export type ShortlistVerdict = 'ready' | 'close' | 'gaps';
+/** 'unchecked': the feed does not carry this tender's requirements, so no verdict is claimed. */
+export type ShortlistVerdict = 'ready' | 'close' | 'unchecked' | 'gaps';
 
 export interface ShortlistItem {
   title: string;
@@ -105,6 +106,7 @@ export function rankTenderAgainstProfile(
   const daysToClose = Math.ceil((closing.getTime() - now.getTime()) / DAY_MS);
   if (daysToClose < 0) return null; // already closed: not a morning candidate
 
+  const requirementsKnown = Boolean(tender.extractedComplianceChecklist);
   const checklist = tender.extractedComplianceChecklist || {};
   const met: string[] = [];
   const gaps: string[] = [];
@@ -172,7 +174,13 @@ export function rankTenderAgainstProfile(
   }
   score = Math.max(0, Math.min(1, score));
 
-  const verdict: ShortlistVerdict = gaps.length === 0 ? 'ready' : gaps.length === 1 ? 'close' : 'gaps';
+  let verdict: ShortlistVerdict = gaps.length === 0 ? 'ready' : gaps.length === 1 ? 'close' : 'gaps';
+  if (!requirementsKnown) {
+    // Never claim readiness from a requirements list we do not have.
+    verdict = 'unchecked';
+    gaps.push('Requirements not read yet. Use Analyze on the tender document to check CSD, SARS, B-BBEE and COIDA.');
+    score = Math.min(score, 0.5);
+  }
 
   return {
     title: tender.title || 'Untitled tender',
@@ -192,7 +200,7 @@ export function rankTenderAgainstProfile(
   };
 }
 
-const VERDICT_ORDER: Record<ShortlistVerdict, number> = { ready: 0, close: 1, gaps: 2 };
+const VERDICT_ORDER: Record<ShortlistVerdict, number> = { ready: 0, close: 1, unchecked: 2, gaps: 3 };
 
 export function buildMorningShortlist(
   tenders: ShortlistTender[],

@@ -6,7 +6,6 @@ import { createFoundation, type Foundation } from '../src/lib/server/foundation'
 import { loadConfig, type FoundationConfig } from '../src/lib/server/config';
 import { createMemoryRepos } from '../src/lib/server/repos/memory';
 import { MockBillingProvider } from '../src/lib/server/billing';
-import { fetchSouthAfricanTenders } from '../src/lib/services/serpDiscovery';
 import { registerTenderFeedRoutes } from '../src/lib/server/tenderFeed';
 import { SAMPLE_TENDERS } from './fixtures/sampleTenders';
 import { encryptProfileFields, decryptProfileFields, profileForClient, prepareProfileSave } from '../src/lib/server/fieldCrypto';
@@ -48,13 +47,8 @@ app.use('/api', foundation.apiCacheHeaders);
   app.use('/api/admin', foundation.adminRouter);
 
   // Stub the LLM route (never call paid models in tests); use the REAL scrape
-  // handler so the SerpApi fixture/spend rules are exercised end to end.
+  // handler 
   app.post('/api/analyze', (_req, res) => res.json({ success: true, stub: 'analyze' }));
-  app.get('/api/scrape', async (req, res) => {
-    const allowSerpApi = await foundation.serpApiAccess(req);
-    const result = await fetchSouthAfricanTenders(undefined, undefined, { allowSerpApi });
-    res.json(result);
-  });
   app.post('/api/parse-document', (_req, res) => res.json({ success: true, stub: 'parse' }));
 
   // /api/profile exactly as server.ts serves it: requireAuth, per-tenant read,

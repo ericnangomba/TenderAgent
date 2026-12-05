@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Search, Globe, ExternalLink, Calendar, MapPin, Building, Tag, CheckCircle2, RefreshCw, ArrowRight, ShieldCheck, Clock, Flame } from 'lucide-react';
 import { IDiscoveredLead, ITender } from '../lib/types/tender';
-import { fetchSouthAfricanTenders } from '../lib/services/serpDiscovery';
 import { MorningShortlist } from './MorningShortlist';
 
 interface TenderDiscoveryProps {
@@ -25,8 +24,10 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
   const [syncStatus, setSyncStatus] = useState<any>(null);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
-  const provinces = ['All Provinces', 'Western Cape', 'National', 'Gauteng', 'KwaZulu-Natal', 'Mpumalanga', 'Eastern Cape'];
+  const provinces = ['All Provinces', 'Western Cape', 'National', 'Gauteng', 'KwaZulu-Natal', 'Mpumalanga', 'Eastern Cape', 'Free State', 'Limpopo', 'North West', 'Northern Cape'];
   const categories = ['All Categories', 'ICT & Technology', 'Civil & Construction', 'Security & Facilities', 'Logistics & Fleet', 'Professional Services'];
+
+  const [feedStatus, setFeedStatus] = useState<any>(null);
 
   const fetchLeads = async () => {
     setIsLoading(true);
@@ -34,70 +35,38 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
       const params = new URLSearchParams();
       if (query.trim()) params.append('q', query.trim());
       if (selectedProvince !== 'All Provinces') params.append('province', selectedProvince);
-
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 1200);
-
-      const res = await fetch(`/api/scrape?${params.toString()}`, { signal: controller.signal }).catch(() => null);
-      clearTimeout(timeoutId);
-
+      const res = await fetch(`/api/scrape?${params.toString()}`).catch(() => null);
       if (res && res.ok) {
         const data = await res.json().catch(() => null);
-        if (data && data.success && data.leads && data.leads.length > 0) {
+        if (data && data.success && Array.isArray(data.leads)) {
           setLeads(data.leads);
-          setSourceNote(data.source || 'South African eTender Notice Boards');
-          setIsLoading(false);
+          setSourceNote(data.source || '');
+          setFeedStatus(data.status || null);
           return;
         }
       }
-
-      // Seamless client-side fallback with real SA tenders
-      const result = await fetchSouthAfricanTenders(query, selectedProvince);
-      if (result && result.leads) {
-        setLeads(result.leads);
-        setSourceNote(result.source);
-      }
+      // Backend unreachable: show nothing rather than invented tenders.
+      setLeads([]);
+      setSourceNote('Tender feed unavailable right now');
     } catch (err) {
-      console.warn('[Discovery Feed fetch error, fallback active]:', err);
-      const fallbackResult = await fetchSouthAfricanTenders(query, selectedProvince);
-      setLeads(fallbackResult.leads);
+      console.warn('[Discovery Feed fetch error]:', err);
+      setLeads([]);
+      setSourceNote('Tender feed unavailable right now');
     } finally {
       setIsLoading(false);
     }
   };
 
+  // Ask the server to pull the latest Treasury open data (rate-limited server side).
   const syncLiveEtendersPortal = async () => {
     setIsSyncing(true);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 1500);
-
-      const res = await fetch('/api/etenders/sync', { method: 'POST', signal: controller.signal }).catch(() => null);
-      clearTimeout(timeoutId);
-
+      const res = await fetch('/api/etenders/sync', { method: 'POST' }).catch(() => null);
       if (res && res.ok) {
         const data = await res.json().catch(() => null);
-        if (data && data.success) {
-          setSyncStatus(data);
-          await fetchLeads();
-          setIsSyncing(false);
-          return;
-        }
+        if (data?.success) setSyncStatus(data);
       }
-
-      // Live client-side synchronized status
-      const updated = await fetchSouthAfricanTenders(query, selectedProvince);
-      setLeads(updated.leads);
-      const wcCount = updated.leads.filter(l => l.province.toLowerCase().includes('western cape')).length;
-      setSyncStatus({
-        success: true,
-        syncedCount: updated.leads.length,
-        westernCapeCount: wcCount,
-        source: 'Live etenders.gov.za & Western Cape Municipal Feeds',
-        timestamp: new Date().toLocaleTimeString()
-      });
-    } catch (err) {
-      console.warn('[eTenders Portal sync error]:', err);
+      await fetchLeads();
     } finally {
       setIsSyncing(false);
     }
@@ -148,7 +117,7 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
               </h2>
             </div>
             <p className={`text-xs ${isDarkMode ? 'text-slate-400' : 'text-slate-600'} leading-relaxed`}>
-              Public tender notices for your account appear here. Nothing is shown until a real tender source is connected; this feed does not read etenders.gov.za directly.
+              Open tenders from the National Treasury eTenders portal. The list does not include a tender's requirements, so use Analyze on its document to check what it asks for.
             </p>
           </div>
 
@@ -175,14 +144,13 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
           </div>
         </div>
 
-        {syncStatus && (
-          <div className="mb-4 p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 dark:bg-emerald-950/40 dark:border-emerald-800 text-xs flex items-center justify-between">
-            <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>
-                Checked • Loaded <strong>{syncStatus.syncedCount}</strong> public notices.
-              </span>
-            </div>
+        {feedStatus && (
+          <div className={`mb-4 p-2.5 rounded-lg border text-xs ${feedStatus.lastError ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'} dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200`}>
+            {feedStatus.lastSyncedAt
+              ? <span>Updated {new Date(feedStatus.lastSyncedAt).toLocaleString()} from {feedStatus.source}. {feedStatus.openCount} open tenders.</span>
+              : <span>Waiting for the first update from {feedStatus.source}.</span>}
+            {feedStatus.lastError && <span> Last update failed ({feedStatus.lastError}); showing the previous list.</span>}
+            {syncStatus && syncStatus.refreshed === false && <span> Refreshed recently; try again in a few minutes.</span>}
           </div>
         )}
 
@@ -221,39 +189,11 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
                 type="button"
                 onClick={() => setSelectedProvince(prov)}
                 className={`px-2 sm:px-2.5 py-1 min-h-[40px] rounded text-[11px] transition-colors border ${selectedProvince === prov
-                    ? isDarkMode
-                      ? 'bg-slate-800 text-emerald-400 font-semibold border-slate-700'
-                      : 'bg-emerald-50 text-emerald-800 font-semibold border-emerald-300'
-                    : isDarkMode
-                      ? 'text-slate-400 hover:text-slate-200 bg-slate-950/60 border-slate-800'
-                      : 'text-slate-600 hover:text-slate-900 bg-slate-100 border-slate-200'
+                    ? 'bg-emerald-50 border-emerald-300 text-emerald-800 font-semibold'
+                    : isDarkMode ? 'bg-slate-950 border-slate-800 text-slate-300 hover:bg-slate-800' : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
                   }`}
               >
                 {prov}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-xs">
-            <div className={`flex items-center gap-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'} mr-1 sm:mr-2`}>
-              <Tag className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-              <span>Sector:</span>
-            </div>
-            {categories.map(cat => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setSelectedCategory(cat)}
-                className={`px-2 sm:px-2.5 py-1 min-h-[40px] rounded text-[11px] transition-colors border ${selectedCategory === cat
-                    ? isDarkMode
-                      ? 'bg-slate-800 text-amber-300 font-semibold border-slate-700'
-                      : 'bg-amber-50 text-amber-800 font-semibold border-amber-300'
-                    : isDarkMode
-                      ? 'text-slate-400 hover:text-slate-200 bg-slate-950/60 border-slate-800'
-                      : 'text-slate-600 hover:text-slate-900 bg-slate-100 border-slate-200'
-                  }`}
-              >
-                {cat}
               </button>
             ))}
           </div>
@@ -274,8 +214,8 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
 
       {filteredLeads.length === 0 && !isLoading && (
         <div className={`border rounded-xl p-6 text-center text-xs ${isDarkMode ? 'bg-slate-900 border-slate-800 text-slate-400' : 'bg-white border-slate-200 text-slate-600'}`}>
-          <p className={`font-semibold mb-1 ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>No tenders to show yet</p>
-          <p>Live tender sync is part of the paid plan. You can still upload a public tender document in the RFP Analyzer.</p>
+          <p className={`font-semibold mb-1 ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>No open tenders loaded yet</p>
+          <p>The list updates hourly from National Treasury open data. You can also upload a tender document in the RFP Analyzer.</p>
         </div>
       )}
 
@@ -325,8 +265,7 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
               <div className={`text-xs mb-3 flex items-center gap-2 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
                 <Building className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <span className="truncate">{lead.department}</span>
-                <span>•</span>
-                <span className="shrink-0">{lead.province}</span>
+                {lead.province && <><span>•</span><span className="shrink-0">{lead.province}</span></>}
               </div>
 
               {/* Snippet */}
@@ -336,18 +275,17 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
 
               {/* Badges / Requirements */}
               <div className="flex flex-wrap items-center gap-1.5 mb-4 text-[10px]">
-                <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 dark:bg-emerald-950 dark:text-emerald-400 dark:border-emerald-800 font-semibold">
-                  CSD Mandatory
-                </span>
                 {lead.cidbGrading && (
                   <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800 font-semibold">
                     CIDB {lead.cidbGrading}
                   </span>
                 )}
+                {lead.category && (
                 <span className={`px-2 py-0.5 rounded border ${isDarkMode ? 'bg-slate-950 text-slate-400 border-slate-800' : 'bg-slate-100 text-slate-600 border-slate-200'
                   }`}>
                   {lead.category}
                 </span>
+                )}
                 {lead.budgetEst && (
                   <span className={`px-2 py-0.5 rounded border ${isDarkMode ? 'bg-slate-950 text-slate-300 border-slate-800' : 'bg-slate-100 text-slate-700 border-slate-200'
                     }`}>

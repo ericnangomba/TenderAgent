@@ -11,7 +11,7 @@ interface ShortlistItem {
   closingDate: string | null;
   daysToClose: number;
   estimatedBudget: string;
-  verdict: 'ready' | 'close' | 'gaps';
+  verdict: 'ready' | 'close' | 'unchecked' | 'gaps';
   score: number;
   metCount: number;
   gapCount: number;
@@ -28,6 +28,7 @@ interface MorningShortlistProps {
 const VERDICT_STYLE: Record<ShortlistItem['verdict'], { label: string; classes: string; Icon: any }> = {
   ready: { label: 'Ready', classes: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800', Icon: CheckCircle2 },
   close: { label: 'Close', classes: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800', Icon: AlertTriangle },
+  unchecked: { label: 'Not checked', classes: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700', Icon: AlertTriangle },
   gaps: { label: 'Gaps', classes: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800', Icon: XCircle }
 };
 

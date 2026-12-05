@@ -85,8 +85,6 @@ function markConsumed(req: Request, action: GatedAction, periodKey: string): voi
 /** Spend-bearing routes and the usage action they consume. */
 const GUARDED_ROUTES: Array<{ method: string; path: string; action: GatedAction | null }> = [
   { method: 'POST', path: '/api/analyze', action: 'analysis' },
-  { method: 'GET', path: '/api/scrape', action: 'serpapi' },
-  { method: 'POST', path: '/api/etenders/sync', action: 'serpapi' },
   { method: 'POST', path: '/api/parse-document', action: null }, // account boundary only, no external cost
 ];
 
