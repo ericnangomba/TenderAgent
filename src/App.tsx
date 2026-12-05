@@ -232,7 +232,11 @@ export default function App() {
         const files = (data.read || []).map((r: any) => `${r.title} (${r.pages} p)`).join(', ');
         const skipped = (data.skipped || []).length ? ` Not read: ${data.skipped.map((s: any) => `${s.title} (${s.reason})`).join('; ')}.` : '';
         const cut = data.truncated ? ' The text was cut at the size limit.' : '';
-        setAnalyzerNotice({ tone: 'ok', text: `Loaded from the eTenders portal: ${files}.${skipped}${cut} Press "Check this document" to run the check.` });
+        const ocrFiles = (data.read || []).filter((r: any) => r.ocr);
+        const ocrNote = data.usedOcr
+          ? ` Read by OCR from scanned pages (${ocrFiles.map((r: any) => `${r.ocr.pagesRead} of ${r.ocr.totalPages} pages`).join(', ')}), so words may be misread. Check it against the source document.`
+          : '';
+        setAnalyzerNotice({ tone: data.usedOcr ? 'warn' : 'ok', text: `Loaded from the eTenders portal: ${files}.${skipped}${cut}${ocrNote} Press "Check this document" to run the check.` });
       } else {
         setAnalyzerNotice({ tone: 'warn', text: `${data.message || 'Could not get the document from the eTenders portal.'} Only the short description is loaded. Upload the document if you have it.` });
       }

@@ -4,7 +4,7 @@
  * tender are fetched, only from www.etenders.gov.za, only PDFs, with a size cap
  * and a timeout. Every failure maps to a plain reason the UI can show.
  */
-import { extractTextFromPdf } from '../services/documentParser';
+import { readDocumentText, type DocumentText } from './documentText';
 
 export const PORTAL_HOST = 'www.etenders.gov.za';
 export const MAX_DOC_BYTES = 25 * 1024 * 1024;
@@ -14,7 +14,7 @@ const FETCH_TIMEOUT_MS = 45_000;
 
 export interface PortalDoc { title: string; url: string }
 
-export type DocFailure = 'not_allowed' | 'too_large' | 'not_pdf' | 'upstream' | 'no_text';
+export type DocFailure = 'not_allowed' | 'too_large' | 'not_pdf' | 'upstream' | 'no_text' | 'ocr_busy' | 'ocr_unavailable';
 
 export interface DocReadResult {
   ok: boolean;
@@ -24,6 +24,8 @@ export interface DocReadResult {
   text?: string;
   pageCount?: number;
   bytes?: number;
+  kind?: DocumentText['kind'];
+  ocr?: DocumentText['ocr'];
 }
 
 export function isPortalDownloadUrl(raw: string): boolean {
@@ -73,18 +75,21 @@ export async function readPortalDocument(doc: PortalDoc, opts: { fetchImpl?: typ
     return { ok: false, failure: 'upstream', detail: err?.name === 'TimeoutError' ? 'portal timed out' : 'portal not reachable', title };
   }
   if (!buf) return { ok: false, failure: 'too_large', detail: `over ${Math.round(cap / 1024 / 1024)} MB`, title };
-  if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') return { ok: false, failure: 'not_pdf', title, bytes: buf.length };
-  const parsed = await extractTextFromPdf(buf);
-  const text = (parsed.text || '').trim();
-  if (!parsed.success || text.length < 40) return { ok: false, failure: 'no_text', title, bytes: buf.length, pageCount: parsed.pageCount };
-  return { ok: true, title, text, pageCount: parsed.pageCount, bytes: buf.length };
+  const got = await readDocumentText(buf);
+  if (!got.ok) {
+    const failure: DocFailure = got.failure === 'unsupported' || got.failure === 'bad_file' ? 'not_pdf' : got.failure === 'ocr_busy' ? 'ocr_busy' : got.failure === 'ocr_unavailable' ? 'ocr_unavailable' : 'no_text';
+    return { ok: false, failure, detail: got.detail, title, bytes: buf.length };
+  }
+  return { ok: true, title, text: got.text, pageCount: got.pageCount, bytes: buf.length, kind: got.kind, ocr: got.ocr };
 }
 
 export interface TenderDocumentResult {
   success: boolean;
   text: string;
   truncated: boolean;
-  read: { title: string; pages: number }[];
+  read: { title: string; pages: number; kind?: string; ocr?: { pagesRead: number; totalPages: number; stoppedEarly: boolean } }[];
+  /** True when any text came from OCR of scanned pages: the UI must say so. */
+  usedOcr?: boolean;
   skipped: { title: string; reason: string }[];
   error?: 'no_document' | 'unreadable';
   message?: string;
@@ -93,9 +98,11 @@ export interface TenderDocumentResult {
 const REASON: Record<DocFailure, string> = {
   not_allowed: 'link is not an eTenders download',
   too_large: 'file is too large to read here',
-  not_pdf: 'not a PDF (Word or zip files are not read yet)',
+  not_pdf: 'not a PDF or Word (.docx) file, so it is not read here',
   upstream: 'the portal did not return it',
-  no_text: 'the PDF has no readable text (likely a scan)'
+  no_text: 'no readable text found, even after trying OCR',
+  ocr_busy: 'another scanned document is being read, try again in a minute',
+  ocr_unavailable: 'it is a scan and OCR is not available on this server'
 };
 
 export async function readTenderDocuments(docs: PortalDoc[], opts: { fetchImpl?: typeof fetch; maxBytes?: number } = {}): Promise<TenderDocumentResult> {
@@ -116,7 +123,7 @@ export async function readTenderDocuments(docs: PortalDoc[], opts: { fetchImpl?:
     const r = await readPortalDocument(d, opts);
     if (r.ok && r.text) {
       parts.push(docs.length > 1 ? `--- ${r.title} ---\n${r.text}` : r.text);
-      read.push({ title: r.title, pages: r.pageCount || 1 });
+      read.push({ title: r.title, pages: r.pageCount || 1, kind: r.kind, ...(r.ocr ? { ocr: r.ocr } : {}) });
     } else {
       skipped.push({ title: r.title, reason: REASON[r.failure || 'upstream'] + (r.failure === 'upstream' && r.detail ? ` (${r.detail})` : '') });
     }
@@ -127,5 +134,5 @@ export async function readTenderDocuments(docs: PortalDoc[], opts: { fetchImpl?:
   let text = parts.join('\n\n');
   let truncated = false;
   if (text.length > MAX_TEXT_CHARS) { text = text.slice(0, MAX_TEXT_CHARS); truncated = true; }
-  return { success: true, text, truncated, read, skipped };
+  return { success: true, text, truncated, read, skipped, usedOcr: read.some(r => r.kind === 'pdf-ocr') };
 }
