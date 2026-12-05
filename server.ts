@@ -7,7 +7,7 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { executeRfpPipeline, inMemoryTenderStore, activeLlmConfig, resolveServerLlmConfig, publicLlmConfigView } from './src/lib/agents/mastraEngine';
 import { encryptProfileFields, decryptProfileFields, fieldEncryptionEnabled, profileForClient, prepareProfileSave } from './src/lib/server/fieldCrypto';
-import { fetchSouthAfricanTenders } from './src/lib/services/serpDiscovery';
+import { createFeedStatus, refreshOcdsFeed } from './src/lib/server/ocdsSync';
 import { extractTextFromPdf, isRawPdfString, parseRawPdfString } from './src/lib/services/documentParser';
 import { detectLocalModels } from './src/lib/services/localModelDetector';
 import { registerTenderFeedRoutes } from './src/lib/server/tenderFeed';
@@ -371,25 +371,11 @@ app.post('/api/parse-document', heavyOpLimiter, async (req: Request, res: Respon
   }
 });
 
-// Live eTenders & SerpApi Discovery Feed
-app.get('/api/scrape', async (req: Request, res: Response) => {
-  try {
-    const query = typeof req.query.q === 'string' ? req.query.q : undefined;
-    const province = typeof req.query.province === 'string' ? req.query.province : undefined;
-    // Paid SerpApi credits are consumed only for a signed-in tenant with an
-    // active subscription - in every mode. Everyone else gets the sample feed.
-    const allowSerpApi = await foundation.serpApiAccess(req);
-    const result = await fetchSouthAfricanTenders(query, province, { allowSerpApi });
-    if (!result.serpApiConsumed) await foundation.releaseConsumption(req, 'serpapi');
-    res.json(result);
-  } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-
 // Tender feed (sync + tenant-aware listing) - shared implementation with the
 // test harness so route security is exercised against the real handlers.
-registerTenderFeedRoutes(app, { foundation, store: inMemoryTenderStore });
+const feedStatus = createFeedStatus();
+const refreshFeed = () => refreshOcdsFeed(inMemoryTenderStore, feedStatus, { days: 60 });
+registerTenderFeedRoutes(app, { foundation, store: inMemoryTenderStore, status: feedStatus, refresh: refreshFeed });
 
 // Models Registry & Switcher
 app.get('/api/models', (req: Request, res: Response) => {
@@ -741,6 +727,13 @@ async function startServer() {
     app.get('*', (req: Request, res: Response) => {
       res.sendFile(path.resolve(distDir, 'index.html'));
     });
+  }
+
+  // Real tenders from Treasury open data: pull now, then hourly. A failed pull
+  // keeps the last good records and is reported in the feed status.
+  if (process.env.OCDS_SYNC !== 'off') {
+    void refreshFeed();
+    setInterval(() => { void refreshFeed(); }, 60 * 60 * 1000).unref();
   }
 
   app.listen(PORT, '0.0.0.0', () => {

@@ -71,7 +71,7 @@ test('20 pilot analyses including concurrent final claim, zero paid helpers in e
       const responses = await Promise.all(Array.from({ length: 25 }, () => fetch(app.baseUrl + '/api/analyze', { method: 'POST', headers: { cookie: a.cookie } })));
       assert.equal(responses.filter(r => r.status === 200).length, 20);
       assert.equal(responses.filter(r => r.status === 429).length, 5);
-      assert.equal((await fetch(app.baseUrl + '/api/scrape', { headers: { cookie: a.cookie } })).status, 429);
+      assert.equal((await fetch(app.baseUrl + '/api/scrape', { headers: { cookie: a.cookie } })).status, 200, 'open-data feed is not a paid helper');
       const account = await (await fetch(app.baseUrl + '/api/account', { headers: { cookie: a.cookie } })).json();
       assert.equal(account.account.usage.periodKey, 'beta_pilot_v1');
       assert.deepEqual(account.account.allowances, { includedAnalyses: 20, includedSerpapiLookups: 0 });

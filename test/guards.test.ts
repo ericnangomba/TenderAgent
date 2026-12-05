@@ -25,7 +25,7 @@ test('unguarded demo mode off: unauthenticated spend route gets 401', async () =
   assert.equal((await res.json()).error, 'authentication_required');
 });
 
-test('authenticated tenant without subscription: freemium analyses allowed, paid search stays denied', async () => {
+test('authenticated tenant without subscription: freemium analyses allowed, open-data feed needs no plan', async () => {
   const { cookie } = await signup(t.baseUrl, 'nosub@example.com');
   // Freemium: analyses are allowed within the free monthly allowance.
   const res = await fetch(`${t.baseUrl}/api/analyze`, {
@@ -34,7 +34,7 @@ test('authenticated tenant without subscription: freemium analyses allowed, paid
   assert.equal(res.status, 200);
   // Paid search is never part of the free allowance.
   const scrape = await fetch(`${t.baseUrl}/api/scrape`, { headers: { cookie } });
-  assert.equal(scrape.status, 402);
+  assert.equal(scrape.status, 200, 'open-data feed needs no plan');
   // The account payload carries the free allowance and its monthly reset for the quota display.
   const account = await (await fetch(`${t.baseUrl}/api/account`, { headers: { cookie } })).json();
   assert.equal(account.account.freemium.includedAnalyses, 3);

@@ -39,6 +39,7 @@ async function bootRealServer(port: number, extraEnv: NodeJS.ProcessEnv = {}): P
   const child = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
     env: {
       ...process.env,
+      OCDS_SYNC: 'off',
       NODE_ENV: 'production',
       ALLOW_MEMORY_STORE_IN_PRODUCTION: 'true',
       PORT: String(port),
@@ -229,9 +230,9 @@ test('guarded mode: webhook activation then analyze works, serpapi unit released
   guarded = await bootRealServer(3412, { AUTH_REQUIRED: 'true' });
   try {
     const { cookie, tenantId } = await signup(guarded.baseUrl, 'guarded@example.com');
-    // Paid search is denied before any subscription (freemium covers analyses only).
-    const deniedScrape = await fetch(`${guarded.baseUrl}/api/scrape`, { headers: { cookie } });
-    assert.equal(deniedScrape.status, 402);
+    // The tender feed is public Treasury open data: not metered, no plan needed.
+    const openScrape = await fetch(`${guarded.baseUrl}/api/scrape`, { headers: { cookie } });
+    assert.equal(openScrape.status, 200);
 
     await activateSubscription(guarded.baseUrl, tenantId, 'evt-sec-1');
     const okRes = await fetch(`${guarded.baseUrl}/api/analyze`, {
@@ -240,11 +241,11 @@ test('guarded mode: webhook activation then analyze works, serpapi unit released
     });
     assert.equal(okRes.status, 200);
 
-    // Scrape with no SERPAPI key configured: fixture feed, unit must be released.
+    // Feed reads never consume a lookup unit.
     const scrape = await fetch(`${guarded.baseUrl}/api/scrape`, { headers: { cookie } });
     assert.equal(scrape.status, 200);
     const feed = await scrape.json();
-    assert.equal(feed.serpApiConsumed, false);
+    assert.equal(feed.success, true);
 
     const body = await (await fetch(`${guarded.baseUrl}/api/account`, { headers: { cookie } })).json();
     assert.equal(body.account.usage.serpapiLookups, 0, `lookup unit not released: ${JSON.stringify(body.account.usage)}`);

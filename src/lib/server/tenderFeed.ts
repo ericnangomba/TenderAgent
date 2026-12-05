@@ -18,69 +18,65 @@
  */
 import type { Express, Request, Response } from 'express';
 import type { Foundation } from './foundation';
-import { fetchSouthAfricanTenders } from '../services/serpDiscovery';
+import { createFeedStatus, type FeedStatus } from './ocdsSync';
 import { profileForClient } from './fieldCrypto';
 import { buildMorningShortlist } from './morningShortlist';
 
 export interface TenderFeedDeps {
   foundation: Foundation;
   store: Map<string, any>;
+  /** Feed health for the UI ("updated at", last error). Defaults to an idle status. */
+  status?: FeedStatus;
+  /** Pulls Treasury open data into the store. Absent in tests that never call out. */
+  refresh?: () => Promise<unknown>;
 }
 
+const MIN_MANUAL_REFRESH_MS = 5 * 60 * 1000;
+
 export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): void {
-  const { foundation, store } = deps;
+  const { foundation, store, refresh } = deps;
+  const status = deps.status || createFeedStatus();
 
-  // Live Sync with etenders.gov.za portal - session required in every mode.
-  app.post('/api/etenders/sync', foundation.requireAuth, async (req: Request, res: Response) => {
-    try {
-      const allowSerpApi = await foundation.serpApiAccess(req);
-      const result = await fetchSouthAfricanTenders(undefined, 'Western Cape', { allowSerpApi });
-      if (!result.serpApiConsumed) await foundation.releaseConsumption(req, 'serpapi');
-
-      if (res.destroyed || !await foundation.repos.tenants.getById(req.auth!.tenantId)) return;
-      // Register discovered items into the store, tagged to THIS tenant.
-      result.leads.forEach(l => {
-        const key = JSON.stringify([req.auth!.tenantId, l.referenceNumber]);
-        if (!store.has(key)) {
-          store.set(key, {
-            tenantId: req.auth!.tenantId,
-            title: l.title,
-            referenceNumber: l.referenceNumber,
-            issuingDepartment: l.department,
-            closingDate: l.closingDate,
-            province: l.province,
-            category: l.category,
-            cidbGradingRequired: l.cidbGrading,
-            estimatedBudget: l.budgetEst,
-            rawTextExcerpt: l.rawSampleText || l.snippet,
-            extractedComplianceChecklist: {
-              csdRequired: l.csdMandatory,
-              sarsPinRequired: true,
-              bbbeeRequired: true,
-              coidaRequired: Boolean(l.cidbGrading),
-              additionalDocuments: ['SBD 1', 'SBD 4', 'SBD 6.1']
-            },
-            evaluationCriteria: {
-              preferencePointsSystem: '80/20',
-              technicalThresholdPercentage: 70
-            },
-            createdAt: new Date()
-          });
-        }
-      });
-
-      res.json({
-        success: true,
-        syncedCount: result.syncedCount,
-        westernCapeCount: result.leads.filter(l => l.province.includes('Western Cape')).length,
-        source: result.source,
-        isLiveEtendersPortal: result.isLiveEtendersPortal,
-        timestamp: new Date().toISOString()
-      });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
-    }
+  // Manual refresh of the shared feed from Treasury open data. Session required
+  // in every mode. Rate-limited: at most one pull per MIN_MANUAL_REFRESH_MS, so
+  // the button can never hammer the public API. It writes only the shared
+  // public records (never tenant data), then reports the feed's real status.
+  app.post('/api/etenders/sync', foundation.requireAuth, async (_req: Request, res: Response) => {
+    const last = status.lastAttemptAt ? Date.parse(status.lastAttemptAt) : 0;
+    const tooSoon = Date.now() - last < MIN_MANUAL_REFRESH_MS;
+    if (!tooSoon && refresh) await refresh();
+    res.json({ success: true, refreshed: !tooSoon && Boolean(refresh), status });
   });
+
+  // Discovery feed: the shared public records, as leads. No fixture data.
+  app.get('/api/scrape', (req: Request, res: Response) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const province = typeof req.query.province === 'string' ? req.query.province : '';
+    let records = Array.from(store.values()).filter((t: any) => !t.tenantId && t.closingDate && Date.parse(t.closingDate) > Date.now());
+    if (q) records = records.filter((t: any) => `${t.title} ${t.issuingDepartment} ${t.referenceNumber} ${t.rawTextExcerpt}`.toLowerCase().includes(q));
+    // Province is not in the source data. A province filter only keeps records that state one.
+    if (province && province !== 'All Provinces') records = records.filter((t: any) => (t.province || '').toLowerCase().includes(province.toLowerCase()));
+    records.sort((a: any, b: any) => Date.parse(a.closingDate) - Date.parse(b.closingDate));
+    const leads = records.map((t: any) => ({
+      id: `ocds-${t.referenceNumber}`,
+      title: t.title,
+      referenceNumber: t.referenceNumber,
+      department: t.issuingDepartment || '',
+      closingDate: t.closingDate,
+      province: t.province || '',
+      category: t.category || '',
+      budgetEst: t.estimatedBudget || '',
+      link: t.sourceUrl || '',
+      snippet: String(t.rawTextExcerpt || '').slice(0, 240),
+      source: t.source || status.source,
+      csdMandatory: false,
+      cidbGrading: t.cidbGradingRequired,
+      rawSampleText: t.rawTextExcerpt,
+      documents: t.documents || []
+    }));
+    res.json({ success: true, leads, count: leads.length, source: leads.length ? status.source : 'No tenders loaded yet', status });
+  });
+
 
   // Tender List
   app.get('/api/tenders', (req: Request, res: Response) => {
@@ -90,7 +86,7 @@ export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): vo
     tenders = req.auth
       ? tenders.filter((t: any) => !t.tenantId || t.tenantId === req.auth!.tenantId)
       : tenders.filter((t: any) => !t.tenantId);
-    res.json({ success: true, count: tenders.length, tenders });
+    res.json({ success: true, count: tenders.length, tenders, status });
   });
 
   // Morning shortlist: the caller's visible feed ranked against their saved
@@ -105,6 +101,6 @@ export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): vo
       (t: any) => !t.tenantId || t.tenantId === req.auth!.tenantId
     );
     const items = buildMorningShortlist(tenders, profile as any, new Date());
-    res.json({ success: true, count: items.length, items, generatedAt: new Date().toISOString() });
+    res.json({ success: true, count: items.length, items, generatedAt: new Date().toISOString(), status });
   });
 }
