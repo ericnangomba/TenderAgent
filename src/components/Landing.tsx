@@ -19,7 +19,7 @@ const features = [
     body: 'Turn the requirements into a structured Word-compatible .doc response framework aligned to the tender, ready for your pricing and technical content.',
   },
   {
-    title: 'Live tender feed & PPPFA math',
+    title: 'Tender feed & PPPFA math',
     body: 'Follow new South African tender notices and score opportunities with the 80/20 and 90/10 preference-point formulas built in.',
   },
 ];

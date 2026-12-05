@@ -138,3 +138,19 @@ test('GET /api/shortlist ranks the tenant-visible feed against the saved profile
     await stopTestApp(t);
   }
 });
+
+test('a fresh server feed holds no fixture tenders: the shortlist is honestly empty', async () => {
+  const t = await startTestApp();
+  try {
+    t.tenderStore.clear();
+    const a = await signup(t.baseUrl, 'empty-feed@example.co.za');
+    const r = await fetch(`${t.baseUrl}/api/shortlist`, { headers: { cookie: a.cookie } });
+    const body = await r.json();
+    assert.equal(body.count, 0);
+    assert.deepEqual(body.items, []);
+    await fetch(`${t.baseUrl}/api/etenders/sync`, { method: 'POST', headers: { cookie: a.cookie } });
+    assert.equal(t.tenderStore.size, 0);
+  } finally {
+    await stopTestApp(t);
+  }
+});

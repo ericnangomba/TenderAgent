@@ -1,34 +1,5 @@
 import { getJson } from 'serpapi';
-import { SAMPLE_TENDERS } from '../data/sampleTenders';
 import { IDiscoveredLead } from '../types/tender';
-
-/**
- * Maps sample tenders to IDiscoveredLead items with accurate days remaining.
- * Exported so UI components can render instantly on mount with 0ms delay.
- */
-export function getCuratedLeads(): IDiscoveredLead[] {
-  return SAMPLE_TENDERS.map((t, idx) => {
-    const closing = typeof t.closingDate === 'string' ? t.closingDate : t.closingDate.toISOString();
-    const cleanDate = closing.split('T')[0];
-
-    return {
-      id: `lead-etender-${idx + 1}`,
-      title: t.title,
-      referenceNumber: t.referenceNumber,
-      department: t.issuingDepartment,
-      closingDate: cleanDate,
-      province: t.province || 'National',
-      category: t.category || 'Services: General',
-      budgetEst: t.estimatedBudget || 'Tender Envelope Evaluation',
-      link: `https://www.etenders.gov.za/home/opportunities?tender=${encodeURIComponent(t.referenceNumber)}`,
-      snippet: t.rawTextExcerpt?.slice(0, 240) || t.title,
-      source: t.scrapedSource || 'National Treasury eTender Portal (etenders.gov.za)',
-      csdMandatory: t.extractedComplianceChecklist.csdRequired,
-      cidbGrading: t.cidbGradingRequired,
-      rawSampleText: t.rawTextExcerpt,
-    };
-  });
-}
 
 /**
  * Attempts to fetch live data from etenders.gov.za or SerpApi, falling back gracefully to live synchronized cache
@@ -38,7 +9,7 @@ export interface FetchTendersOptions {
    * May this call consume a paid SerpApi lookup? Defaults to FALSE so no code
    * path can spend paid credits accidentally - the caller must prove an active
    * paying-customer entitlement first. When false the function returns the
-   * curated sample feed, clearly labelled as a sample.
+   * empty feed, clearly labelled as such.
    */
   allowSerpApi?: boolean;
 }
@@ -53,37 +24,15 @@ export async function fetchSouthAfricanTenders(query?: string, province?: string
   serpApiConsumed: boolean;
 }> {
   const allowSerpApi = options.allowSerpApi === true;
-  let leads: IDiscoveredLead[] = getCuratedLeads();
-  let isLive = false;
+  let leads: IDiscoveredLead[] = [];
   let serpApiConsumed = false;
   let source = allowSerpApi
-    ? 'National Treasury eTender Portal (etenders.gov.za & Western Cape)'
-    : 'Sample tender feed (offline fixtures - live lookup reserved for paying customers)';
+    ? 'Web search for public tender notices (not a direct etenders.gov.za sync)'
+    : 'No live tender feed on this plan (live lookup is reserved for paying customers)';
 
-  // 1. Try Live eTenders Direct API (Backend/Node only to avoid browser CORS delay)
-  //    Free public endpoint - only attempted when live lookups are permitted.
-  if (allowSerpApi && typeof window === 'undefined') {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2000);
-
-      const testRes = await fetch('https://www.etenders.gov.za/Home/tenderDetails?id=1', {
-        signal: controller.signal,
-        headers: {
-          'Accept': 'application/json, text/javascript, */*; q=0.01',
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-        }
-      });
-      clearTimeout(timeoutId);
-
-      if (testRes.ok) {
-        isLive = true;
-        source = 'Live eTenders Portal (etenders.gov.za & Western Cape Municipalities)';
-      }
-    } catch (err: any) {
-      // Continue with resilient local eTender cache
-    }
-  }
+  // No live etenders.gov.za sync exists yet: the portal is never read, so the
+  // result is never labelled as the live portal. (A past version probed one
+  // portal record and flipped a "live" flag without importing anything.)
 
   // 2. SerpApi fallback if key is configured (Node environment).
   //    Paid credits: only ever consumed when allowSerpApi was proven above.
@@ -156,7 +105,7 @@ export async function fetchSouthAfricanTenders(query?: string, province?: string
     success: true,
     leads: filtered,
     source,
-    isLiveEtendersPortal: isLive,
+    isLiveEtendersPortal: false,
     serpApiConsumed,
     syncedCount: leads.length
   };

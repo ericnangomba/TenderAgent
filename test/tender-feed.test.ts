@@ -46,8 +46,10 @@ test('tenant sync writes tenant-tagged records invisible to other tenants and an
     assert.equal(wr.status, 200);
 
     // Remove one seeded fixture so the sync has something to write.
-    const removedRef = 'WCG/DOTP-ADV/2026/01';
-    assert.ok(t.tenderStore.delete(removedRef), 'fixture must exist before deletion');
+    // Sync no longer fabricates records (there is no live source yet), so seed
+    // one record the way a real sync would write it: tagged to tenant A.
+    const removedRef = 'TEST/TENANT-A-ONLY';
+    t.tenderStore.set(JSON.stringify([a.tenantId, removedRef]), { tenantId: a.tenantId, referenceNumber: removedRef, title: 'Tenant A record' });
 
     const anonBefore = await listTenders(t.baseUrl);
     const res = await postJson(`${t.baseUrl}/api/etenders/sync`, a.cookie);
@@ -59,16 +61,16 @@ test('tenant sync writes tenant-tagged records invisible to other tenants and an
     const anonAfter = await listTenders(t.baseUrl);
 
     // Syncing tenant A sees the synced records...
-    assert.ok(aList.count >= anonBefore.count, 'syncing tenant keeps at least the public feed');
+    assert.ok(aList.count >= anonBefore.count, 'tenant keeps at least the public feed');
     // ...but nothing A wrote leaks to tenant B or to anonymous callers.
     const aTaggedRefs = new Set(
       aList.tenders.filter((x: any) => x.tenantId === a.tenantId).map((x: any) => x.referenceNumber)
     );
-    assert.ok(aTaggedRefs.size > 0, 'sync must tag what it writes to the calling tenant');
-    assert.ok(aTaggedRefs.has(removedRef), 're-written fixture must carry the syncing tenant tag');
+    assert.ok(aTaggedRefs.size > 0, 'tenant sees its own tagged record');
+    assert.ok(aTaggedRefs.has(removedRef), 'tenant sees its own tagged record');
     for (const x of bList.tenders) assert.notEqual(x.tenantId, a.tenantId, 'cross-tenant leak');
     for (const x of anonAfter.tenders) assert.equal(x.tenantId, undefined, 'anonymous sees only untagged');
-    assert.equal(anonAfter.count, anonBefore.count, 'tenant sync must not grow the shared public feed');
+    assert.equal(anonAfter.count, anonBefore.count, 'a tenant-tagged record must not grow the shared public feed');
   } finally {
     await stopTestApp(t);
   }

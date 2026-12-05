@@ -69,9 +69,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {
           key: 'discovery' as TabKey,
           label: 'eTender Feed',
-          description: 'Live etenders.gov.za & WCG',
-          icon: Sparkles,
-          count: '10 WC'
+          description: 'etenders.gov.za & WCG',
+          icon: Sparkles
         },
         {
           key: 'readiness' as TabKey,

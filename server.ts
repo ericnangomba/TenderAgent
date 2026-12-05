@@ -10,7 +10,6 @@ import { encryptProfileFields, decryptProfileFields, fieldEncryptionEnabled, pro
 import { fetchSouthAfricanTenders } from './src/lib/services/serpDiscovery';
 import { extractTextFromPdf, isRawPdfString, parseRawPdfString } from './src/lib/services/documentParser';
 import { detectLocalModels } from './src/lib/services/localModelDetector';
-import { SAMPLE_TENDERS } from './src/lib/data/sampleTenders';
 import { registerTenderFeedRoutes } from './src/lib/server/tenderFeed';
 import { registerGeneratedDatasetRoute } from './src/lib/server/generatedDatasets';
 import { registerSimulatedTrainingRoute } from './src/lib/server/simulatedTraining';
@@ -121,10 +120,8 @@ app.use(express.urlencoded({ limit: '50mb', extended: true }));
 // falls back to bracketed placeholders, never a fabricated company.
 let userSmeProfile: Partial<IUserProfile> = {};
 
-// Seed sample tenders (all 14 tenders including 10 live Western Cape notices) into memory cache
-SAMPLE_TENDERS.forEach(t => {
-  inMemoryTenderStore.set(t.referenceNumber, t);
-});
+// No fixture tenders are seeded: the feed only ever holds records a real
+// sync wrote, so an empty feed is shown as empty.
 
 // Platform Models Registry
 export const PLATFORM_MODELS: IPlatformModel[] = [
@@ -316,8 +313,7 @@ app.get('/api/health', (req: Request, res: Response) => {
     profileFieldEncryption: fieldEncryptionEnabled(foundation.config.profileFieldKey) ? 'on' : 'off',
     store: foundation.config.store,
     restoreReconciliation: foundation.config.restoreReconciliationRequired ? 'required' : 'off',
-    privacyNote: DOCUMENT_REDACTION_NOTICE,
-    sampleTendersLoaded: SAMPLE_TENDERS.length
+    privacyNote: DOCUMENT_REDACTION_NOTICE
   });
 });
 

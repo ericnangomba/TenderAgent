@@ -74,7 +74,7 @@ export const Header: React.FC<HeaderProps> = ({
       case 'admin': return 'Operations dashboard';
       case 'account': return operationsMode ? 'Operator account' : 'Account';
       case 'analyzer': return 'Tender compliance check';
-      case 'discovery': return 'Live tender feed';
+      case 'discovery': return 'Tender feed';
       case 'finetuning': return 'LLM Dataset & LoRA Fine-Tuning Studio';
       case 'calculator': return 'Preference points calculator';
       case 'vault': return 'Company profile vault';
