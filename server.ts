@@ -11,6 +11,7 @@ import { createFeedStatus, refreshOcdsFeed } from './src/lib/server/ocdsSync';
 import { extractTextFromPdf, isRawPdfString, parseRawPdfString } from './src/lib/services/documentParser';
 import { detectLocalModels } from './src/lib/services/localModelDetector';
 import { registerTenderFeedRoutes } from './src/lib/server/tenderFeed';
+import { readDocumentText } from './src/lib/server/documentText';
 import { registerGeneratedDatasetRoute } from './src/lib/server/generatedDatasets';
 import { registerSimulatedTrainingRoute } from './src/lib/server/simulatedTraining';
 import { eraseTenantEphemeral } from './src/lib/server/ephemeralErasure';
@@ -335,8 +336,24 @@ app.post('/api/parse-document', heavyOpLimiter, async (req: Request, res: Respon
     // 1. If base64 binary provided
     if (base64Data) {
       const buffer = Buffer.from(base64Data, 'base64');
-      const result = await extractTextFromPdf(buffer);
-      res.json(result);
+      // PDF, scanned PDF (read by OCR) or Word .docx. Plain PDFs keep their title/reference guesses.
+      const doc = await readDocumentText(buffer);
+      if (doc.ok) {
+        res.json({
+          ...(doc.parsed || { success: true, text: doc.text, pageCount: doc.pageCount || 1 }),
+          kind: doc.kind,
+          ...(doc.ocr ? { ocr: doc.ocr } : {})
+        });
+      } else {
+        const why: Record<string, string> = {
+          unsupported: `This file type is not read here (${doc.detail || 'unknown'}). Use a PDF or a Word .docx file.`,
+          no_text: 'No readable text was found, even after trying OCR.',
+          ocr_busy: 'Another scanned document is being read. Try again in a minute.',
+          ocr_unavailable: 'This is a scanned PDF and OCR is not available on this server.',
+          bad_file: 'The file could not be read.'
+        };
+        res.json({ success: false, text: '', pageCount: 0, error: why[doc.failure || 'bad_file'] });
+      }
       return;
     }
 

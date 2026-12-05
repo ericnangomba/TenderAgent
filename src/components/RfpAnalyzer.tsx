@@ -75,11 +75,15 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
   // Detect raw PDF binary stream
   const isRawPdfStream = rawText.trim().startsWith('%PDF-') || (rawText.includes('%PDF-') && rawText.includes('endobj'));
 
+  const [uploadNote, setUploadNote] = useState<string | null>(null);
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
+    const lower = file.name.toLowerCase();
+    setUploadNote(null);
+    if (lower.endsWith('.pdf') || lower.endsWith('.docx') || file.type === 'application/pdf' || file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
       setIsParsingPdf(true);
       const reader = new FileReader();
       reader.onload = async (event) => {
@@ -108,8 +112,11 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
               dept: parsed.issuingDeptGuess
             });
             if (parsed.referenceGuess) setReferenceId(parsed.referenceGuess);
+            if (parsed.ocr) {
+              setUploadNote(`Read by OCR from scanned pages (${parsed.ocr.pagesRead} of ${parsed.ocr.totalPages} pages), so words may be misread. Check it against the source document.`);
+            }
           } else {
-            setRawText(`[PDF Document: ${file.name}]\nFailed to parse binary PDF: ${parsed.error || 'Unknown error'}`);
+            setRawText(`[Document: ${file.name}]\nCould not read this file: ${parsed.error || 'Unknown error'}`);
           }
         } catch (err: any) {
           console.error('[Analyzer] PDF parsing error:', err);
@@ -387,7 +394,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
                   <>
                     <Upload className="w-5 h-5 text-slate-400 mx-auto mb-1" />
                     <span className={`text-xs font-medium ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
-                      Drop custom RFP or <span className="text-emerald-600 underline font-semibold">browse PDF / text</span>
+                      Drop custom RFP or <span className="text-emerald-600 underline font-semibold">browse PDF / Word / text</span>
                     </span>
                     <span className={`text-[10px] ${isDarkMode ? 'text-slate-500' : 'text-slate-400'} block mt-0.5`}>
                       Supports native South African government PDF tenders (SEDA, WCG, SANRAL, Municipalities)
@@ -551,6 +558,9 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
               </div>
             </div>
 
+            {uploadNote && (
+              <p role="status" data-testid="ocr-note" className="mb-3 rounded-lg border border-amber-400 bg-amber-50 p-3 text-sm text-amber-900">{uploadNote}</p>
+            )}
             {notice && (
               <p role="status" data-testid="portal-doc-notice" className={`mb-3 rounded-lg border p-3 text-sm ${notice.tone === 'ok' ? 'border-emerald-400 bg-emerald-50 text-emerald-900' : notice.tone === 'warn' ? 'border-amber-400 bg-amber-50 text-amber-900' : 'border-slate-300 bg-slate-50 text-slate-700'}`}>
                 {notice.text}

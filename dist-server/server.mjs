@@ -1,13 +1,401 @@
+var __defProp = Object.defineProperty;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __esm = (fn, res, err) => function __init() {
+  if (err) throw err[0];
+  try {
+    return fn && (res = (0, fn[__getOwnPropNames(fn)[0]])(fn = 0)), res;
+  } catch (e) {
+    throw err = [e], e;
+  }
+};
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+
+// src/lib/server/fieldCrypto.ts
+import { createHash, randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
+function deriveKey(raw2) {
+  return createHash("sha256").update(raw2, "utf8").digest();
+}
+function fieldEncryptionEnabled(key) {
+  return Boolean(key && key.trim().length > 0);
+}
+function encryptField(key, value) {
+  if (typeof value !== "string" || value === "" || value.startsWith(PREFIX) || !fieldEncryptionEnabled(key)) {
+    return value;
+  }
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", deriveKey(key), iv);
+  const ct = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return PREFIX + [iv.toString("base64"), tag.toString("base64"), ct.toString("base64")].join(":");
+}
+function isEncryptedValue(value) {
+  return typeof value === "string" && value.startsWith(PREFIX);
+}
+function decryptField(key, value) {
+  if (!isEncryptedValue(value)) {
+    return value;
+  }
+  if (!fieldEncryptionEnabled(key)) {
+    return "";
+  }
+  try {
+    const [ivB64, tagB64, ctB64] = value.slice(PREFIX.length).split(":");
+    const decipher = createDecipheriv("aes-256-gcm", deriveKey(key), Buffer.from(ivB64, "base64"));
+    decipher.setAuthTag(Buffer.from(tagB64, "base64"));
+    return Buffer.concat([decipher.update(Buffer.from(ctB64, "base64")), decipher.final()]).toString("utf8");
+  } catch {
+    return "";
+  }
+}
+function encryptProfileFields(key, profile) {
+  if (!fieldEncryptionEnabled(key) || !profile) return profile;
+  const out = { ...profile };
+  for (const f of SENSITIVE_FIELDS) out[f] = encryptField(key, out[f]);
+  return out;
+}
+function decryptProfileFields(key, profile) {
+  if (!profile) return profile;
+  const out = { ...profile };
+  for (const f of SENSITIVE_FIELDS) out[f] = decryptField(key, out[f]);
+  return out;
+}
+function profileForClient(key, stored) {
+  const view = decryptProfileFields(key, stored);
+  view.taxComplianceStatusPinUnavailable = isEncryptedValue(stored.taxComplianceStatusPin) && view.taxComplianceStatusPin === "";
+  return view;
+}
+function prepareProfileSave(key, stored, input) {
+  const decoded = decryptProfileFields(key, stored);
+  const unreadable = isEncryptedValue(stored.taxComplianceStatusPin) && decoded.taxComplianceStatusPin === "";
+  const merged = { ...decoded, ...input };
+  delete merged.taxComplianceStatusPinUnavailable;
+  const incoming = input.taxComplianceStatusPin;
+  if (isEncryptedValue(incoming)) throw new Error("Enter a new PIN, not an encrypted value.");
+  if (unreadable) {
+    if (typeof incoming !== "string" || incoming.trim() === "") {
+      merged.taxComplianceStatusPin = stored.taxComplianceStatusPin;
+    } else if (!fieldEncryptionEnabled(key)) {
+      throw new Error("PIN protection key is unavailable. Your saved PIN was not changed. Contact the operator before replacing it.");
+    }
+  }
+  return encryptProfileFields(key, merged);
+}
+var PREFIX, SENSITIVE_FIELDS;
+var init_fieldCrypto = __esm({
+  "src/lib/server/fieldCrypto.ts"() {
+    PREFIX = "enc:v1:";
+    SENSITIVE_FIELDS = ["taxComplianceStatusPin"];
+  }
+});
+
+// src/lib/server/totp.ts
+import { createHmac, randomBytes as randomBytes3, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+function generateTotpSecret() {
+  return base32Encode(randomBytes3(20));
+}
+function base32Encode(buf) {
+  let bits = 0, value = 0, out = "";
+  for (const byte of buf) {
+    value = value << 8 | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += B32_ALPHABET[value >>> bits - 5 & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += B32_ALPHABET[value << 5 - bits & 31];
+  return out;
+}
+function base32Decode(s) {
+  const clean2 = s.toUpperCase().replace(/[^A-Z2-7]/g, "");
+  let bits = 0, value = 0;
+  const out = [];
+  for (const ch of clean2) {
+    value = value << 5 | B32_ALPHABET.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) {
+      out.push(value >>> bits - 8 & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+function totpCode(secretB32, atMs, stepSeconds = 30, digits = 6) {
+  const key = base32Decode(secretB32);
+  const counter = Math.floor(atMs / 1e3 / stepSeconds);
+  const msg = Buffer.alloc(8);
+  msg.writeBigUInt64BE(BigInt(counter));
+  const h = createHmac("sha1", key).update(msg).digest();
+  const offset = h[h.length - 1] & 15;
+  const code = (h[offset] & 127) << 24 | h[offset + 1] << 16 | h[offset + 2] << 8 | h[offset + 3];
+  return (code % 10 ** digits).toString().padStart(digits, "0");
+}
+function verifyTotp(secretB32, code, atMs, window2 = 1) {
+  if (!/^\d{6}$/.test(code)) return false;
+  for (let w = -window2; w <= window2; w++) {
+    const expected = totpCode(secretB32, atMs + w * 3e4);
+    if (timingSafeEqual2(Buffer.from(expected), Buffer.from(code))) return true;
+  }
+  return false;
+}
+function otpauthUri(secretB32, email, issuer = "TenderAgent") {
+  const label = encodeURIComponent(`${issuer}:${email}`);
+  return `otpauth://totp/${label}?secret=${secretB32}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
+}
+var B32_ALPHABET;
+var init_totp = __esm({
+  "src/lib/server/totp.ts"() {
+    B32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  }
+});
+
+// src/lib/server/mfa.ts
+var mfa_exports = {};
+__export(mfa_exports, {
+  confirmEnrollment: () => confirmEnrollment,
+  generateRecoveryCodes: () => generateRecoveryCodes,
+  hashRecoveryCode: () => hashRecoveryCode,
+  mfaStatus: () => mfaStatus,
+  startEnrollment: () => startEnrollment,
+  verifySecondFactor: () => verifySecondFactor
+});
+import { createHash as createHash2, randomBytes as randomBytes4 } from "node:crypto";
+function hashRecoveryCode(code) {
+  return createHash2("sha256").update(code.trim().toLowerCase()).digest("hex");
+}
+function generateRecoveryCodes(count = 8) {
+  return Array.from({ length: count }, () => {
+    const raw2 = randomBytes4(7).toString("base64url").replace(/[-_]/g, "x").slice(0, 10).toLowerCase();
+    return `${raw2.slice(0, 5)}-${raw2.slice(5)}`;
+  });
+}
+function decryptSecret(configKey, secretEnc) {
+  const v = decryptField(configKey, secretEnc);
+  return typeof v === "string" ? v : "";
+}
+async function startEnrollment(repos, configKey, userId, tenantId, email) {
+  if (!fieldEncryptionEnabled(configKey)) {
+    throw new Error("mfa_unavailable: field encryption key not configured");
+  }
+  const secret = generateTotpSecret();
+  const secretEnc = String(encryptField(configKey, secret));
+  const now = /* @__PURE__ */ new Date();
+  const rec = {
+    userId,
+    tenantId,
+    secretEnc,
+    enabled: false,
+    recoveryHashes: [],
+    lastTotpCounter: -1,
+    enrolledAt: null,
+    updatedAt: now
+  };
+  await repos.mfa.put(rec);
+  return {
+    otpauthUri: otpauthUri(secret, email),
+    manualKey: secret,
+    encryption: fieldEncryptionEnabled(configKey) ? "on" : "off"
+  };
+}
+async function confirmEnrollment(repos, configKey, userId, code, atMs = Date.now()) {
+  const rec = await repos.mfa.get(userId);
+  if (!rec) return null;
+  const secret = decryptSecret(configKey, rec.secretEnc);
+  if (!secret || !verifyTotp(secret, code, atMs)) return null;
+  const recoveryCodes = generateRecoveryCodes();
+  const now = /* @__PURE__ */ new Date();
+  await repos.mfa.put({
+    ...rec,
+    enabled: true,
+    recoveryHashes: recoveryCodes.map(hashRecoveryCode),
+    enrolledAt: now,
+    updatedAt: now
+  });
+  return { recoveryCodes };
+}
+async function verifySecondFactor(repos, configKey, userId, code, atMs = Date.now()) {
+  const rec = await repos.mfa.get(userId);
+  if (!rec || !rec.enabled) return { ok: false, via: null };
+  const secret = decryptSecret(configKey, rec.secretEnc);
+  if (secret) {
+    for (let w = -1; w <= 1; w++) {
+      const counter = Math.floor(atMs / 1e3 / 30) + w;
+      if (counter <= rec.lastTotpCounter) continue;
+      const expected = totpCode(secret, counter * 3e4);
+      if (expected === code && await repos.mfa.stampTotpCounter(userId, counter)) {
+        return { ok: true, via: "totp" };
+      }
+    }
+  }
+  const h = hashRecoveryCode(code);
+  if (rec.recoveryHashes.includes(h) && await repos.mfa.consumeRecoveryCode(userId, h)) {
+    const after = await repos.mfa.get(userId);
+    return { ok: true, via: "recovery", recoveryCodesLeft: after?.recoveryHashes.length ?? 0 };
+  }
+  return { ok: false, via: null };
+}
+async function mfaStatus(repos, userId) {
+  const rec = await repos.mfa.get(userId);
+  return { enrolled: Boolean(rec?.enabled), recoveryCodesLeft: rec?.recoveryHashes.length ?? 0 };
+}
+var init_mfa = __esm({
+  "src/lib/server/mfa.ts"() {
+    init_fieldCrypto();
+    init_totp();
+  }
+});
+
 // src/lib/utils/privacyCopy.ts
 var DOCUMENT_REDACTION_NOTICE = "Tender-text redaction matches 13-16 digit ID/card-like runs, email addresses, SA phone numbers in contiguous, spaced or +27 forms, and VAT-like numbers. Dash-separated local phones, names, physical addresses and other personal details can still pass through. This is not a guarantee that a document is safe to share with cloud AI.";
 
 // server.ts
 import express from "express";
 import { createServer as createViteServer } from "vite";
-import fs from "fs";
-import path from "path";
+import fs2 from "fs";
+import path2 from "path";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
+
+// src/lib/utils/extraRequirements.ts
+var norm = (s) => s.replace(/\s+/g, " ").trim();
+function detectPointsSystem(text) {
+  const flat = norm(text || "");
+  const explicit = /* @__PURE__ */ new Set();
+  const re = /\(?\b(80\s*\/\s*20|90\s*\/\s*10)\b\)?\s*(?:price\s*\/\s*preference\s+points?\s*|preference\s+points?\s*)?(?:point\s+)?system\s+(?:shall|will|must|is|are)\s+(?:be\s+)?(?:applicable|applied|applies|apply|used)/gi;
+  for (const m of flat.matchAll(re)) {
+    const before = flat.slice(Math.max(0, m.index - 14), m.index);
+    if (/\b(?:or|either|and)\s+(?:the\s+)?\(?$/i.test(before)) continue;
+    explicit.add(m[1].replace(/\s+/g, ""));
+  }
+  if (explicit.size === 1) return { system: Array.from(explicit)[0], basis: "stated" };
+  if (explicit.size > 1) return { system: null, basis: null };
+  const value = flat.match(/estimated[^.]{0,80}?(not\s+(?:to\s+)?exceed|exceed(?:s)?)\s+R\s?50\s*(?:million|000\s*000)/i);
+  if (value) return { system: /^not/i.test(value[1]) ? "80/20" : "90/10", basis: "value" };
+  const has8020 = /\b80\s*\/\s*20\b/.test(flat);
+  const has9010 = /\b90\s*\/\s*10\b/.test(flat);
+  if (has8020 !== has9010) return { system: has8020 ? "80/20" : "90/10", basis: "mention" };
+  return { system: null, basis: null };
+}
+var CIDB_CLASS = "CE|GB|EB|ME|EP|SQ|SH|SK|SF|SO";
+function detectCidbGrade(text) {
+  const src = text || "";
+  const re = new RegExp(`\\b([1-9])\\s?(${CIDB_CLASS})\\b(\\s*PE)?`, "g");
+  for (const m of src.matchAll(re)) {
+    const near = src.slice(Math.max(0, m.index - 300), m.index + 300);
+    if (/CIDB|contractor\s+grading|construction\s+industry\s+development/i.test(near)) {
+      return `${m[1]}${m[2]}${m[3] ? " PE" : ""}`;
+    }
+  }
+  return null;
+}
+var PAGE_MARKER = /^\s*--\s*(\d+)\s+of\s+\d+\s*--\s*$/;
+var PAGE_ANY = /^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/m;
+var MAX_QUOTE = 320;
+function sentences(text) {
+  let page = PAGE_ANY.test(text || "") ? 1 : void 0;
+  let buf = "";
+  const marks = [];
+  for (const line of (text || "").split("\n")) {
+    const pm = PAGE_MARKER.exec(line);
+    if (pm) {
+      page = Number(pm[1]) + 1;
+      continue;
+    }
+    const t = line.trim();
+    if (!t) continue;
+    marks.push({ at: buf.length, page });
+    buf += t + " ";
+  }
+  const pageAt = (i) => {
+    let p;
+    for (const m of marks) {
+      if (m.at <= i) p = m.page;
+      else break;
+    }
+    return p;
+  };
+  const out = [];
+  let start = 0;
+  const split = /(?<=[.;:])\s+(?=[A-Z0-9(\u201c"\u2022\u27a2])/g;
+  for (const m of buf.matchAll(split)) {
+    const s = buf.slice(start, m.index).trim();
+    if (s) out.push({ text: s, page: pageAt(start) });
+    start = m.index + m[0].length;
+  }
+  const last = buf.slice(start).trim();
+  if (last) out.push({ text: last, page: pageAt(start) });
+  return out;
+}
+function clip(s, re) {
+  const t = norm(s);
+  if (t.length <= MAX_QUOTE) return t;
+  const at = Math.max(0, t.search(re));
+  let a = Math.max(0, at - 100);
+  const b = Math.min(t.length, a + MAX_QUOTE);
+  a = Math.max(0, b - MAX_QUOTE);
+  return `${a > 0 ? "... " : ""}${t.slice(a, b)}${b < t.length ? " ..." : ""}`;
+}
+function pick(sents, must, prefer, reject) {
+  const hits = sents.filter((s) => must.test(s.text) && !(reject && reject.test(s.text)));
+  return prefer && hits.find((s) => prefer.test(s.text)) || hits[0];
+}
+function findExtraRequirements(text) {
+  const sents = sentences(text);
+  const out = [];
+  const mun = pick(sents, /municipal\s+(?:accounts?|rates)/i, /(not older than|non-submission|arrears?|owed|must submit|shall submit)/i, /^(?:\d+\.?\s*)?FORM\s+[\u201c"A-Z]/);
+  if (mun) out.push({ key: "municipal", label: "Municipal account declaration or proof", quote: clip(mun.text, /municipal/i), page: mun.page });
+  const fn = pick(sents, /functionality/i, /(threshold\s*\d|minimum score for functionality|minimum[^.]{0,40}\d)/i, /\bmeans\b/i) || void 0;
+  if (fn) {
+    const num = fn.text.match(/minimum[^.]{0,60}?(\d{2,3})\s*(%|points|percent)/i);
+    const thr = fn.text.match(/threshold\s*(\d{2,3})\s*%/i);
+    const na = /minimum score for functionality\s+not applicable/i.test(fn.text);
+    out.push({
+      key: "functionality",
+      label: "Functionality evaluation",
+      detail: thr ? `threshold ${thr[1]}%` : num ? `minimum ${num[1]}${num[2] === "%" ? "%" : " points"}` : na ? "not applicable per this passage" : "no minimum score stated in this passage",
+      quote: clip(fn.text, /functionality/i),
+      page: fn.page
+    });
+  }
+  const val = pick(
+    sents,
+    /(\d{2,3})\s*(?:calendar\s*)?days|(\d{1,2})\s*weeks/i,
+    /closing/i,
+    /bond|guarantee|surety|insurance|extension|price adjust|working days|payment|invoice/i
+  );
+  if (val && /(valid|hold\s+good|binding|remain\s+open|validity)/i.test(val.text) && /\b(tender|bid|offer)s?\b/i.test(val.text)) {
+    const d = val.text.match(/(\d{2,3})\s*(?:calendar\s*)?days/i);
+    const w = val.text.match(/(\d{1,2})\s*weeks/i);
+    out.push({ key: "validity", label: "Bid validity period", detail: d ? `${d[1]} days` : w ? `${w[1]} weeks` : void 0, quote: clip(val.text, /valid|hold\s+good|binding/i), page: val.page });
+  }
+  const ins = pick(sents, /insurance/i, /(must|shall|required|proof|prescribed|minimum|public liability|indemnity|policy)/i, /unemployment insurance|insurance act|insurance fund/i);
+  if (ins && /(must|shall|required|proof|prescribed|minimum|public liability|indemnity|policy)/i.test(ins.text)) {
+    out.push({ key: "insurance", label: "Insurance", quote: clip(ins.text, /insurance/i), page: ins.page });
+  }
+  const formLines = [];
+  let page = PAGE_ANY.test(text || "") ? 1 : void 0;
+  for (const raw2 of (text || "").split("\n")) {
+    const pm = PAGE_MARKER.exec(raw2);
+    if (pm) {
+      page = Number(pm[1]) + 1;
+      continue;
+    }
+    const m = raw2.match(/^\s*\d+\.?\s+FORM\s+[\u201c"]?([A-Z0-9])(?![A-Za-z])[\u201d"]?\s*[-\u2013]?\s*(.{3,80})$/);
+    if (m) formLines.push({ line: norm(raw2), page, name: `Form ${m[1]}` });
+  }
+  const sbd = Array.from(new Set(Array.from((text || "").matchAll(/\bSBD\s*(\d(?:\.\d)?)\b/g)).map((m) => `SBD ${m[1]}`)));
+  if (formLines.length >= 3) {
+    const names = Array.from(new Set(formLines.map((f) => f.name)));
+    out.push({ key: "forms", label: "Forms to return", detail: names.slice(0, 20).join(", "), quote: formLines.slice(0, 3).map((f) => f.line).join(" | "), page: formLines[0].page });
+  } else if (sbd.length) {
+    const first = sents.find((s) => /\bSBD\s*\d/.test(s.text));
+    out.push({ key: "forms", label: "Forms to return", detail: sbd.slice(0, 14).join(", "), quote: first ? clip(first.text, /SBD/) : "", page: first?.page });
+  }
+  return out;
+}
 
 // src/lib/agents/mastraEngine.ts
 import * as Sentry from "@sentry/node";
@@ -148,6 +536,72 @@ Do not assume that SBD 4 requires commissioner stamping or that SBD 8 or SBD 9 a
   };
 }
 
+// src/lib/utils/sourceClauses.ts
+var PATTERNS = {
+  csd: /CSD|CENTRAL SUPPLIER DATABASE|MAAA/i,
+  sars: /SARS|TAX COMPLIANCE|TCS PIN|TAX PIN/i,
+  bbbee: /B-BBEE|BBBEE|BROAD-BASED BLACK ECONOMIC|SWORN AFFIDAVIT/i,
+  coida: /COIDA|COMPENSATION COMMISSIONER|LETTER OF GOOD STANDING/i,
+  cidb: /CIDB|CONSTRUCTION INDUSTRY DEVELOPMENT BOARD/i,
+  briefing: /COMPULSORY|BRIEFING SESSION|SITE MEETING|CLARIFICATION MEETING/i,
+  subcontracting: /30%|SUBCONTRACTING|DESIGNATED GROUP|TARGETED ENTERPRISES/i,
+  sbd1: /\bSBD\s*1\b/i,
+  sbd4: /\bSBD\s*4\b/i,
+  sbd61: /\bSBD\s*6\.1\b/i,
+  cipc: /\bCIPC\b/i,
+  identity: /identity documents|certified id/i
+};
+var OBLIGATION = /\b(must|shall|required|requirement|submit|attach|compulsory|mandatory|returnable|proof of|failure to)\b/i;
+var MAX_LEN = 320;
+var PAGE_MARKER2 = /^\s*--\s*(\d+)\s+of\s+\d+\s*--\s*$/;
+function segments(text) {
+  const out = [];
+  let page = /^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/m.test(text) ? 1 : void 0;
+  for (const line of text.split("\n")) {
+    const m = PAGE_MARKER2.exec(line);
+    if (m) {
+      page = Number(m[1]) + 1;
+      continue;
+    }
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    for (const s of trimmed.split(/(?<=[.!?])\s+(?=[A-Z(])/)) {
+      const t = s.trim();
+      if (t) out.push({ text: t, page });
+    }
+  }
+  return out;
+}
+function windowAround(text, re) {
+  if (text.length <= MAX_LEN) return text;
+  const m = re.exec(text);
+  const at = m ? m.index : 0;
+  let start = Math.max(0, at - MAX_LEN / 2);
+  let end = Math.min(text.length, start + MAX_LEN);
+  start = Math.max(0, end - MAX_LEN);
+  if (start > 0) {
+    const sp = text.indexOf(" ", start);
+    if (sp !== -1 && sp < at) start = sp + 1;
+  }
+  if (end < text.length) {
+    const sp = text.lastIndexOf(" ", end);
+    if (sp > at) end = sp;
+  }
+  return `${start > 0 ? "... " : ""}${text.slice(start, end)}${end < text.length ? " ..." : ""}`;
+}
+function findSourceClauses(text, keys) {
+  const segs = segments(text || "");
+  const result = {};
+  for (const key of keys ?? Object.keys(PATTERNS)) {
+    const re = PATTERNS[key];
+    const hits = segs.filter((s) => re.test(s.text));
+    if (!hits.length) continue;
+    const best = hits.find((s) => OBLIGATION.test(s.text)) ?? hits[0];
+    result[key] = { clause: windowAround(best.text, re), ...best.page ? { page: best.page } : {} };
+  }
+  return result;
+}
+
 // src/lib/services/documentParser.ts
 import { PDFParse } from "pdf-parse";
 async function extractTextFromPdf(data) {
@@ -254,7 +708,10 @@ function publicLlmConfigView() {
   };
 }
 async function extractComplianceWithGemma(rawText, referenceId, customConfig, allowCloudLlm = false) {
-  const config = { ...activeLlmConfig, ...customConfig || {} };
+  const safeCustom = {};
+  if (customConfig?.provider) safeCustom.provider = customConfig.provider;
+  if (customConfig?.modelId) safeCustom.modelId = customConfig.modelId;
+  const config = { ...activeLlmConfig, ...safeCustom, baseUrl: activeLlmConfig.baseUrl };
   const failoverLogs = [];
   let failoverOccurred = false;
   const prompt = `Analyze the following South African RFP text under South African procurement legislation (PPPFA, Preferential Procurement Regulations 2022, CIDB Act, COIDA, and National Treasury SCM instructions).
@@ -409,17 +866,11 @@ ${rawText.slice(0, 1e4)}`;
   const csdMatch = /CSD|CENTRAL SUPPLIER DATABASE|MAAA/i.test(rawText);
   const sarsMatch = /SARS|TAX COMPLIANCE|TCS PIN|TAX PIN/i.test(rawText);
   const bbbeeMatch = /B-BBEE|BBBEE|BROAD-BASED BLACK ECONOMIC|SWORN AFFIDAVIT/i.test(rawText);
-  const coidaMatch = /COIDA|COMPENSATION COMMISSIONER|LETTER OF GOOD STANDING|FEM/i.test(rawText);
+  const coidaMatch = /COIDA|COMPENSATION COMMISSIONER|LETTER OF GOOD STANDING|\bFEM\b/i.test(rawText);
   const briefingMatch = /COMPULSORY|BRIEFING SESSION|SITE MEETING|CLARIFICATION MEETING/i.test(rawText);
   const subcontractMatch = /30%|SUBCONTRACTING|DESIGNATED GROUP|TARGETED ENTERPRISES/i.test(rawText);
-  const cidbMatch = rawText.match(/\b([1-9][A-Z]{2}(?:\s*PE)?)\b/i);
-  const cidbGrading = cidbMatch ? cidbMatch[1].toUpperCase() : void 0;
-  let points;
-  if (/90\/10|90\s*\/\s*10|FIFTY MILLION|R50,?000,?000/i.test(rawText)) {
-    points = "90/10";
-  } else if (/80\/20|80\s*\/\s*20/i.test(rawText)) {
-    points = "80/20";
-  }
+  const cidbGrading = detectCidbGrade(rawText) || void 0;
+  const points = detectPointsSystem(rawText).system || void 0;
   let extractedRef = referenceId;
   const refHead = rawText.match(/(?:BID|TENDER|REF(?:ERENCE)?)\s*(?:NUMBER|NOTICE|NO)?\s*[:#-]\s*/i);
   if (refHead) {
@@ -434,14 +885,19 @@ ${rawText.slice(0, 1e4)}`;
   let title = lines.find((l) => /SUPPLY|PROVISION|MAINTENANCE|REHABILITATION|APPOINTMENT|SERVICES/i.test(l)) || lines[0] || "South African Public Sector RFP";
   title = title.replace(/^(?:BID|TENDER|NOTICE|DESCRIPTION)\s*[:.-]?\s*/i, "").replace(/\s*(?:BID|TENDER|REF(?:ERENCE)?)\s*(?:NUMBER|NOTICE|NO)?\s*[:#-].*$/i, "").trim().slice(0, 140);
   let department = "Organ of State / Public Entity (South Africa)";
-  if (/NATIONAL TREASURY/i.test(rawText)) department = "National Treasury of South Africa";
-  else if (/SANRAL/i.test(rawText)) department = "South African National Roads Agency SOC Ltd (SANRAL)";
-  else if (/CITY OF CAPE TOWN/i.test(rawText)) department = "City of Cape Town Metropolitan Municipality";
-  else if (/ESKOM/i.test(rawText)) department = "Eskom Holdings SOC Ltd";
-  else if (/PRASA/i.test(rawText)) department = "Passenger Rail Agency of South Africa (PRASA)";
-  else if (/TRANSNET/i.test(rawText)) department = "Transnet SOC Ltd";
-  else if (/SITA/i.test(rawText)) department = "State Information Technology Agency (SITA)";
-  else if (/GAUTENG/i.test(rawText)) department = "Gauteng Provincial Government";
+  const issuerCtx = rawText.match(/([A-Z][A-Za-z0-9 .&'()-]{2,90}?(?:Municipality|Municipal District|Metro|Metropolitan Municipality|Department|Authority|Agency|Board|University|College|Treasury|Government|SANRAL|Eskom|PRASA|Transnet|SITA|SOC Ltd))\)?\s+invites\s+(?:bids|tenders)/i) || rawText.match(/(?:issued\s+by|organ\s+of\s+state|issuing\s+(?:department|organ|entity))\s*[:\u2013-]?\s*([A-Z][A-Za-z0-9 .&'()-]{2,90})/i);
+  if (issuerCtx) {
+    const named2 = issuerCtx[1].replace(/\s+/g, " ").trim().replace(/^The\s+/i, "");
+    if (/NATIONAL TREASURY/i.test(named2)) department = "National Treasury of South Africa";
+    else if (/SANRAL/i.test(named2)) department = "South African National Roads Agency SOC Ltd (SANRAL)";
+    else if (/CITY OF CAPE TOWN/i.test(named2)) department = "City of Cape Town Metropolitan Municipality";
+    else if (/ESKOM/i.test(named2)) department = "Eskom Holdings SOC Ltd";
+    else if (/PRASA/i.test(named2)) department = "Passenger Rail Agency of South Africa (PRASA)";
+    else if (/TRANSNET/i.test(named2)) department = "Transnet SOC Ltd";
+    else if (/SITA/i.test(named2)) department = "State Information Technology Agency (SITA)";
+    else if (/GAUTENG\s+(?:PROVINCIAL|PROVINCE\s+GOVERNMENT|DEPARTMENT)/i.test(named2)) department = "Gauteng Provincial Government";
+    else department = named2;
+  }
   let province = "National / South Africa";
   if (/CAPE TOWN|WESTERN CAPE/i.test(rawText)) province = "Western Cape";
   else if (/GAUTENG|JOHANNESBURG|PRETORIA/i.test(rawText)) province = "Gauteng";
@@ -625,6 +1081,9 @@ async function executeRfpPipeline({
       ...extractedData.points === "90/10" ? { priceWeight: 90, specificGoalsWeight: 10 } : extractedData.points === "80/20" ? { priceWeight: 80, specificGoalsWeight: 20 } : {}
     },
     rawTextExcerpt: sanitizedText.slice(0, 2e3),
+    // Verbatim passages (from the redacted text) behind each reported requirement.
+    sourceClauses: findSourceClauses(sanitizedText),
+    extraRequirements: findExtraRequirements(sanitizedText),
     createdAt: /* @__PURE__ */ new Date()
   };
   const savedRecord = { ...tenderDoc, _id: `analysis-${Date.now()}`, id: `analysis-${Date.now()}` };
@@ -644,824 +1103,213 @@ async function executeRfpPipeline({
   };
 }
 
-// src/lib/server/fieldCrypto.ts
-import { createHash, randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
-var PREFIX = "enc:v1:";
-var SENSITIVE_FIELDS = ["taxComplianceStatusPin"];
-function deriveKey(raw2) {
-  return createHash("sha256").update(raw2, "utf8").digest();
-}
-function fieldEncryptionEnabled(key) {
-  return Boolean(key && key.trim().length > 0);
-}
-function encryptField(key, value) {
-  if (typeof value !== "string" || value === "" || value.startsWith(PREFIX) || !fieldEncryptionEnabled(key)) {
-    return value;
-  }
-  const iv = randomBytes(12);
-  const cipher = createCipheriv("aes-256-gcm", deriveKey(key), iv);
-  const ct = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return PREFIX + [iv.toString("base64"), tag.toString("base64"), ct.toString("base64")].join(":");
-}
-function isEncryptedValue(value) {
-  return typeof value === "string" && value.startsWith(PREFIX);
-}
-function decryptField(key, value) {
-  if (!isEncryptedValue(value)) {
-    return value;
-  }
-  if (!fieldEncryptionEnabled(key)) {
-    return "";
-  }
-  try {
-    const [ivB64, tagB64, ctB64] = value.slice(PREFIX.length).split(":");
-    const decipher = createDecipheriv("aes-256-gcm", deriveKey(key), Buffer.from(ivB64, "base64"));
-    decipher.setAuthTag(Buffer.from(tagB64, "base64"));
-    return Buffer.concat([decipher.update(Buffer.from(ctB64, "base64")), decipher.final()]).toString("utf8");
-  } catch {
-    return "";
-  }
-}
-function encryptProfileFields(key, profile) {
-  if (!fieldEncryptionEnabled(key) || !profile) return profile;
-  const out = { ...profile };
-  for (const f of SENSITIVE_FIELDS) out[f] = encryptField(key, out[f]);
-  return out;
-}
-function decryptProfileFields(key, profile) {
-  if (!profile) return profile;
-  const out = { ...profile };
-  for (const f of SENSITIVE_FIELDS) out[f] = decryptField(key, out[f]);
-  return out;
-}
-function profileForClient(key, stored) {
-  const view = decryptProfileFields(key, stored);
-  view.taxComplianceStatusPinUnavailable = isEncryptedValue(stored.taxComplianceStatusPin) && view.taxComplianceStatusPin === "";
-  return view;
-}
-function prepareProfileSave(key, stored, input) {
-  const decoded = decryptProfileFields(key, stored);
-  const unreadable = isEncryptedValue(stored.taxComplianceStatusPin) && decoded.taxComplianceStatusPin === "";
-  const merged = { ...decoded, ...input };
-  delete merged.taxComplianceStatusPinUnavailable;
-  const incoming = input.taxComplianceStatusPin;
-  if (isEncryptedValue(incoming)) throw new Error("Enter a new PIN, not an encrypted value.");
-  if (unreadable) {
-    if (typeof incoming !== "string" || incoming.trim() === "") {
-      merged.taxComplianceStatusPin = stored.taxComplianceStatusPin;
-    } else if (!fieldEncryptionEnabled(key)) {
-      throw new Error("PIN protection key is unavailable. Your saved PIN was not changed. Contact the operator before replacing it.");
-    }
-  }
-  return encryptProfileFields(key, merged);
-}
+// server.ts
+init_fieldCrypto();
 
-// src/lib/services/serpDiscovery.ts
-import { getJson } from "serpapi";
-
-// src/lib/data/sampleTenders.ts
-var SAMPLE_TENDERS = [
-  // 1. Live Western Cape Tender: Personnel Recruitment Advertisements
-  {
-    id: "tender-za-wc-001",
-    title: "APPOINTMENT OF A SERVICE PROVIDER TO DESIGN AND PLACE PERSONNEL RECRUITMENT ADVERTISEMENTS",
-    referenceNumber: "WCG/DOTP-ADV/2026/01",
-    issuingDepartment: "Western Cape Provincial Government (Department of the Premier)",
-    closingDate: "2026-11-21T11:00:00.000Z",
-    estimatedBudget: "R 4,800,000.00 (ZAR)",
-    province: "Western Cape",
-    category: "Services: General",
-    extractedComplianceChecklist: {
-      csdRequired: true,
-      sarsPinRequired: true,
-      bbbeeRequired: true,
-      coidaRequired: false,
-      compulsoryBriefing: false,
-      subcontracting30Percent: false,
-      additionalDocuments: [
-        "SBD 1 - Invitation to Bid",
-        "SBD 4 - Bidder Declaration of Interest",
-        "SBD 6.1 - Preference Points Claim (PPR 2022)",
-        "POPIA Compliance Declaration for Candidate Personal Data",
-        "Media Buying Accreditation & Print/Digital Placement Portfolios"
-      ]
-    },
-    evaluationCriteria: {
-      preferencePointsSystem: "80/20",
-      technicalThresholdPercentage: 70,
-      priceWeight: 80,
-      specificGoalsWeight: 20
-    },
-    rawTextExcerpt: `WESTERN CAPE GOVERNMENT - DEPARTMENT OF THE PREMIER
-TENDER REFERENCE: WCG/DOTP-ADV/2026/01
-SERVICES: GENERAL - APPOINTMENT OF A SERVICE PROVIDER TO DESIGN AND PLACE PERSONNEL RECRUITMENT ADVERTISEMENTS ACROSS DIGITAL AND PRINT CHANNELS.
-PUBLISHED: 16/10/2026 | CLOSING DATE: 21 NOVEMBER 2026 (IN 37 DAYS) AT 11:00 AM.
-MANDATORY RETURNABLES:
-1. Central Supplier Database (CSD) active MAAA registration report showing compliant tax status.
-2. Verified SARS Tax Compliance Status PIN.
-3. B-BBEE Level 1 to Level 4 Verification Certificate or Sworn Affidavit.
-4. Evaluation: 80/20 Preference Point System (Price = 80, Specific Goals = 20 points).
-5. Technical functionality cutoff: 70 points. Minimum 3 contactable client reference letters for government recruitment advertising.`,
-    scrapedSource: "National Treasury eTender Portal (etenders.gov.za) - Western Cape",
-    createdAt: "2026-10-15T08:00:00.000Z"
-  },
-  // 2. Live Western Cape Tender: Short-term Insurance Services (Drakenstein)
-  {
-    id: "tender-za-wc-002",
-    title: "Provision of short-term insurance services for a period up to 30 June 2030",
-    referenceNumber: "CORP 12/2026",
-    issuingDepartment: "Drakenstein Municipality (Corporate Services Directorate)",
-    closingDate: "2026-11-19T10:00:00.000Z",
-    estimatedBudget: "R 32,500,000.00 (ZAR)",
-    province: "Western Cape",
-    category: "Professional Services",
-    extractedComplianceChecklist: {
-      csdRequired: true,
-      sarsPinRequired: true,
-      bbbeeRequired: true,
-      coidaRequired: true,
-      compulsoryBriefing: true,
-      subcontracting30Percent: true,
-      additionalDocuments: [
-        "FSCA / Prudential Authority Insurance License Certificate",
-        "FIA / SAIA Accreditation Certificate",
-        "Municipal SBD 4 Declaration of Interest",
-        "Municipal SBD 6.1 Specific Goals Claim Form",
-        "30% Subcontracting Plan to Qualifying EMEs/QSEs in Drakenstein/Cape Winelands"
-      ]
-    },
-    evaluationCriteria: {
-      preferencePointsSystem: "90/10",
-      technicalThresholdPercentage: 75,
-      priceWeight: 90,
-      specificGoalsWeight: 10
-    },
-    rawTextExcerpt: `DRAKENSTEIN MUNICIPALITY - FINANCIAL & CORPORATE SERVICES
-BID NUMBER: CORP 12/2026
-FINANCIAL AND INSURANCE ACTIVITIES: PROVISION OF SHORT-TERM INSURANCE SERVICES FOR A PERIOD UP TO 30 JUNE 2030 (ASSET, FLEET, PUBLIC LIABILITY & COUNCILLOR SPECIAL RISK).
-PUBLISHED: 15/10/2026 | CLOSING DATE: 19 NOVEMBER 2026 (IN 35 DAYS) AT 10:00 AM.
-MANDATORY ELIGIBILITY:
-- Registered with Financial Sector Conduct Authority (FSCA).
-- Central Supplier Database (CSD) compliant status with MAAA number.
-- Valid SARS TCS PIN.
-- COIDA Letter of Good Standing.
-- Compulsory virtual briefing session: 28 October 2026 at 10h00.
-- 90/10 Preference Point System (Tender value > R50m lifecycle aggregate). 30% local designated group participation condition applies.`,
-    scrapedSource: "Drakenstein Municipality Procurement & etenders.gov.za",
-    createdAt: "2026-10-15T09:00:00.000Z"
-  },
-  // 3. Live Western Cape Tender: Firearms for Drakenstein Municipality
-  {
-    id: "tender-za-wc-003",
-    title: "The supply and delivery of various types of firearms for the Drakenstein Municipality for a period up to 30 June 2030",
-    referenceNumber: "CES 04/2026",
-    issuingDepartment: "Drakenstein Municipality (Law Enforcement & Security Services)",
-    closingDate: "2026-11-26T10:00:00.000Z",
-    estimatedBudget: "R 7,500,000.00 (ZAR)",
-    province: "Western Cape",
-    category: "Supplies: General",
-    extractedComplianceChecklist: {
-      csdRequired: true,
-      sarsPinRequired: true,
-      bbbeeRequired: true,
-      coidaRequired: false,
-      compulsoryBriefing: false,
-      subcontracting30Percent: false,
-      additionalDocuments: [
-        "SAPS Central Firearms Register Registered Firearms Dealer License (FCA Act 60 of 2000)",
-        "SABS / CIP / SAAMI Ballistic Proof Certificates",
-        "Municipal MBD 4 Declaration of Interest",
-        "Municipal MBD 6.1 Preference Points Claim Form",
-        "Authorised Distributorship or OEM Authorization Agreement"
-      ]
-    },
-    evaluationCriteria: {
-      preferencePointsSystem: "80/20",
-      technicalThresholdPercentage: 80,
-      priceWeight: 80,
-      specificGoalsWeight: 20
-    },
-    rawTextExcerpt: `DRAKENSTEIN MUNICIPALITY - COMMUNITY & LAW ENFORCEMENT SERVICES
-TENDER REFERENCE: CES 04/2026
-SUPPLIES: GENERAL - THE SUPPLY AND DELIVERY OF VARIOUS TYPES OF FIREARMS FOR THE DRAKENSTEIN MUNICIPALITY FOR A PERIOD UP TO 30 JUNE 2030.
-PUBLISHED: 15/10/2026 | CLOSING DATE: 26 NOVEMBER 2026 (IN 42 DAYS) AT 10:00 AM.
-MANDATORY QUALIFYING CRITERIA:
-1. Bidder must submit a certified copy of valid Firearms Dealer License issued under the Firearms Control Act 60 of 2000 by SAPS Central Firearms Register.
-2. Active registration on National Treasury Central Supplier Database (CSD).
-3. Valid SARS Tax Compliance Status PIN.
-4. Preference Points: 80/20 Point System (Price: 80 points, B-BBEE & Local Specific Goals: 20 points).
-5. Technical compliance: weapons must comply with South African Police Service and Municipal Police Service specification standards.`,
-    scrapedSource: "National Treasury eTender Portal (etenders.gov.za) - Drakenstein",
-    createdAt: "2026-10-15T09:30:00.000Z"
-  },
-  // 4. Live Western Cape Tender: Tactical & Operational Equipment
-  {
-    id: "tender-za-wc-004",
-    title: "Supply and delivery of Tactical and Operational Equipment for Law Enforcement & Security Services for a period until 30 June 2030",
-    referenceNumber: "CES 05/2026",
-    issuingDepartment: "Drakenstein Municipality (Public Safety & Law Enforcement)",
-    closingDate: "2026-12-03T10:00:00.000Z",
-    estimatedBudget: "R 14,800,000.00 (ZAR)",
-    province: "Western Cape",
-    category: "Supplies: General",
-    extractedComplianceChecklist: {
-      csdRequired: true,
-      sarsPinRequired: true,
-      bbbeeRequired: true,
-      coidaRequired: false,
-      compulsoryBriefing: true,
-      subcontracting30Percent: false,
-      additionalDocuments: [
-        "SABS / SANS 1658 Ballistic Body Armor Compliance Certificate",
-        "Municipal MBD 4 Declaration of Interest",
-        "Municipal MBD 6.1 Specific Goals Claim",
-        "Local Production & Content Declaration for Textile and Bulletproof Vests (SBD 6.2)",
-        "Sample Inspection Protocol for Night Vision and Restraint Equipment"
-      ]
-    },
-    evaluationCriteria: {
-      preferencePointsSystem: "80/20",
-      technicalThresholdPercentage: 75,
-      priceWeight: 80,
-      specificGoalsWeight: 20
-    },
-    rawTextExcerpt: `DRAKENSTEIN MUNICIPALITY
-BID NOTICE NO: CES 05/2026
-SUPPLIES: GENERAL - SUPPLY AND DELIVERY OF TACTICAL AND OPERATIONAL EQUIPMENT FOR LAW ENFORCEMENT & SECURITY SERVICES FOR A PERIOD UNTIL 30 JUNE 2030.
-PUBLISHED: 15/10/2026 | CLOSING DATE: 03 DECEMBER 2026 (IN 49 DAYS) AT 10:00 AM.
-REQUIREMENTS:
-- Body armour, tactical helmets, duty belts, handcuffs, and high-visibility PPE.
-- Local content thresholds apply for clothing and textile products (100% local content requirement).
-- Central Supplier Database (CSD) active registration.
-- SARS TCS PIN.
-- Preference Points: 80/20 System. Compulsory clarification session: 04 November 2026.`,
-    scrapedSource: "etenders.gov.za & Drakenstein Municipality",
-    createdAt: "2026-10-15T10:00:00.000Z"
-  },
-  // 5. Live Western Cape Tender: Civil Engineering Services Drakenstein
-  {
-    id: "tender-za-wc-005",
-    title: "Construction of New Basic Services for Informal Settlements and all other areas within the Drakenstein Municipal Area for a period up to 30 June 2030",
-    referenceNumber: "CE 08/2026",
-    issuingDepartment: "Drakenstein Municipality (Civil Engineering Directorate)",
-    closingDate: "2026-11-19T10:00:00.000Z",
-    estimatedBudget: "R 58,000,000.00 (ZAR)",
-    province: "Western Cape",
-    category: "Civil & Construction",
-    cidbGradingRequired: "7CE (or 6CE PE Potentially Emerging)",
-    extractedComplianceChecklist: {
-      csdRequired: true,
-      sarsPinRequired: true,
-      bbbeeRequired: true,
-      coidaRequired: true,
-      compulsoryBriefing: true,
-      subcontracting30Percent: true,
-      additionalDocuments: [
-        "CIDB Contractor Registration Grade 7CE or 6CE PE Active Status Printout",
-        "SACPCMP Construction Safety Manager Certification",
-        "COIDA Letter of Good Standing for Civil Engineering Works",
-        "Letter of Intent for 10% Construction Guarantee from Approved Financial Institution",
-        "30% Targeted Enterprise Subcontracting Agreement with Local EME/QSE Contractors",
-        "Compulsory Site Clarification Certificate"
-      ]
-    },
-    evaluationCriteria: {
-      preferencePointsSystem: "90/10",
-      technicalThresholdPercentage: 70,
-      priceWeight: 90,
-      specificGoalsWeight: 10
-    },
-    rawTextExcerpt: `DRAKENSTEIN MUNICIPALITY - CIVIL ENGINEERING SERVICES
-TENDER NO: CE 08/2026
-CIVIL ENGINEERING - CONSTRUCTION OF NEW BASIC SERVICES (WATER RETICULATION, SEWER MAINS, ROADS & STORMWATER DRAINAGE) FOR INFORMAL SETTLEMENTS AND ALL OTHER AREAS WITHIN THE DRAKENSTEIN MUNICIPAL AREA FOR A PERIOD UP TO 30 JUNE 2030.
-PUBLISHED: 15/10/2026 | CLOSING DATE: 19 NOVEMBER 2026 (IN 35 DAYS) AT 10:00 AM.
-MANDATORY ELIGIBILITY:
-1. CIDB Grading: 7CE or higher (6CE PE may tender).
-2. National Treasury CSD registered with compliant SARS TCS PIN.
-3. COIDA Letter of Good Standing valid at closing date.
-4. Compulsory clarification site meeting: 29 October 2026 at Paarl Civic Centre.
-5. In terms of Municipal SCM Policy and PPPFA 2022, 90/10 Preference Point System applies. Minimum 30% contract value subcontracted to local emerging CIDB 1CE-3CE enterprises.`,
-    scrapedSource: "etenders.gov.za & Drakenstein Tender Board",
-    createdAt: "2026-10-15T10:30:00.000Z"
-  },
-  // 6. Live Western Cape Tender: Turbine Roof Ventilators
-  {
-    id: "tender-za-wc-006",
-    title: "SUPPLY AND INSTALLATION OF TURBINE ROOF VENTILATORS AT MUNICIPAL STORES",
-    referenceNumber: "SCM/TURB-09/2026",
-    issuingDepartment: "Cape Agulhas Municipality / Overberg District (Western Cape)",
-    closingDate: "2026-10-31T12:00:00.000Z",
-    estimatedBudget: "R 920,000.00 (ZAR)",
-    province: "Western Cape",
-    category: "Services: General",
-    cidbGradingRequired: "1ME or 2ME (Mechanical Engineering)",
-    extractedComplianceChecklist: {
-      csdRequired: true,
-      sarsPinRequired: true,
-      bbbeeRequired: true,
-      coidaRequired: true,
-      compulsoryBriefing: false,
-      subcontracting30Percent: false,
-      additionalDocuments: [
-        "CIDB Grade 1ME / 2ME Registration",
-        "MBD 4 Declaration of Interest",
-        "MBD 6.1 Preference Points Claim",
-        "COIDA Letter of Good Standing (Working at Heights Protocol)",
-        "Manufacturer Warranty Certificate for Stainless Steel / Aluminium Turbines"
-      ]
-    },
-    evaluationCriteria: {
-      preferencePointsSystem: "80/20",
-      technicalThresholdPercentage: 70,
-      priceWeight: 80,
-      specificGoalsWeight: 20
-    },
-    rawTextExcerpt: `CAPE AGULHAS MUNICIPALITY - OVERBERG DISTRICT, WESTERN CAPE
-QUOTATION NOTICE: SCM/TURB-09/2026
-SERVICES: GENERAL - SUPPLY AND INSTALLATION OF HEAVY-DUTY INDUSTRIAL TURBINE ROOF VENTILATORS AT BREDASDORP MUNICIPAL STORES AND WORKSHOPS.
-PUBLISHED: 15/10/2026 | CLOSING DATE: 31 OCTOBER 2026 (IN 15 DAYS) AT 12:00 PM.
-REQUIREMENTS:
-- CIDB Grade 1ME or higher.
-- CSD registration report with MAAA number.
-- SARS Tax Compliance PIN.
-- COIDA Certificate of Good Standing.
-- 80/20 Preference Point System (Price: 80, Specific Goals: 20).`,
-    scrapedSource: "Western Cape Municipal Portal & etenders.gov.za",
-    createdAt: "2026-10-15T11:00:00.000Z"
-  },
-  // 7. Live Western Cape Tender: Two-Way Radio Communication (GMT)
-  {
-    id: "tender-za-wc-007",
-    title: "GMT009/26-27: TENDER FOR APPOINTMENT OF A SERVICE PROVIDER TO SUPPLY, DELIVERY, REPAIR AND INSTALLATION OF A DIGITAL TWO-WAY RADIO COMMUNICATION DEVICES, AND CONTROL ROOM SUPPORT SYSTEM FOR A PERIOD OF THREE YEARS, FROM DATE OF APPOINTMENT.",
-    referenceNumber: "GMT009/26-27",
-    issuingDepartment: "Government Motor Transport (GMT) - Western Cape Department of Mobility",
-    closingDate: "2026-11-17T11:00:00.000Z",
-    estimatedBudget: "R 18,700,000.00 (ZAR)",
-    province: "Western Cape",
-    category: "ICT & Technology",
-    extractedComplianceChecklist: {
-      csdRequired: true,
-      sarsPinRequired: true,
-      bbbeeRequired: true,
-      coidaRequired: false,
-      compulsoryBriefing: true,
-      subcontracting30Percent: false,
-      additionalDocuments: [
-        "ICASA Radio Dealer License and Frequency Spectrum Approval",
-        "SBD 1 Invitation to Bid",
-        "SBD 4 Bidder Declaration of Interest",
-        "SBD 6.1 Preference Points Claim",
-        "DMR / TETRA Digital Radio OEM Technical Authorization Letter",
-        "24/7 Control Room SLA Support Methodology"
-      ]
-    },
-    evaluationCriteria: {
-      preferencePointsSystem: "80/20",
-      technicalThresholdPercentage: 75,
-      priceWeight: 80,
-      specificGoalsWeight: 20
-    },
-    rawTextExcerpt: `GOVERNMENT MOTOR TRANSPORT (GMT) - WESTERN CAPE DEPARTMENT OF MOBILITY
-BID NUMBER: GMT009/26-27
-INFORMATION AND COMMUNICATION - TENDER FOR APPOINTMENT OF A SERVICE PROVIDER TO SUPPLY, DELIVERY, REPAIR AND INSTALLATION OF DIGITAL TWO-WAY RADIO COMMUNICATION DEVICES, REPEATERS, AND CONTROL ROOM SUPPORT SYSTEM FOR A PERIOD OF THREE YEARS, FROM DATE OF APPOINTMENT.
-PUBLISHED: 15/10/2026 | CLOSING DATE: 17 NOVEMBER 2026 (IN 33 DAYS) AT 11:00 AM.
-MANDATORY RETURNABLES:
-1. ICASA Radio Dealer License.
-2. Central Supplier Database (CSD) active registration.
-3. SARS TCS PIN verified.
-4. B-BBEE Certificate or Sworn Affidavit.
-5. Compulsory briefing session: 27 October 2026 at 11h00 via Microsoft Teams.
-6. 80/20 Preference Point System (Price: 80 pts, Specific Goals: 20 pts).`,
-    scrapedSource: "National Treasury eTender Portal (etenders.gov.za) - Western Cape GMT",
-    createdAt: "2026-10-15T11:30:00.000Z"
-  },
-  // 8. Live Western Cape Tender: Grass Cutting Buffeljagsrivier (Swellendam)
-  {
-    id: "tender-za-wc-008",
-    title: "PROVISION OF GRASS CUTTING SERVICES FOR A 18 MONTH PERIOD (BUFFELJAGSRIVIER)",
-    referenceNumber: "SMQ 14/25/26",
-    issuingDepartment: "Swellendam Municipality (Western Cape)",
-    closingDate: "2026-10-24T12:00:00.000Z",
-    estimatedBudget: "R 750,000.00 (ZAR)",
-    province: "Western Cape",
-    category: "Services: General",
-    extractedComplianceChecklist: {
-      csdRequired: true,
-      sarsPinRequired: true,
-      bbbeeRequired: true,
-      coidaRequired: true,
-      compulsoryBriefing: false,
-      subcontracting30Percent: false,
-      additionalDocuments: [
-        "Municipal MBD 4 Declaration of Interest",
-        "Municipal MBD 6.1 Preference Points Claim",
-        "Proof of Municipal Rates and Taxes in Good Standing",
-        "COIDA Letter of Good Standing for Grounds Maintenance",
-        "Machinery & Equipment Schedule (Ride-on Mowers, Brush Cutters, Safety Gear)"
-      ]
-    },
-    evaluationCriteria: {
-      preferencePointsSystem: "80/20",
-      technicalThresholdPercentage: 60,
-      priceWeight: 80,
-      specificGoalsWeight: 20
-    },
-    rawTextExcerpt: `SWELLENDAM MUNICIPALITY - WESTERN CAPE
-FORMAL TENDER QUOTATION: SMQ 14/25/26
-SERVICES: GENERAL - PROVISION OF GRASS CUTTING AND VEGETATION CLEARING SERVICES FOR A 18 MONTH PERIOD (BUFFELJAGSRIVIER AREA).
-PUBLISHED: 15/10/2026 | CLOSING DATE: 24 OCTOBER 2026 (IN 8 DAYS) AT 12:00 PM.
-URGENT PROCUREMENT:
-- Central Supplier Database (CSD) compliant status with MAAA number.
-- Valid SARS Tax Compliance PIN.
-- COIDA Letter of Good Standing.
-- 80/20 Point System in terms of Preferential Procurement Regulations 2022. Priority given to local EME/QSE suppliers located within Swellendam Municipal jurisdiction.`,
-    scrapedSource: "Swellendam Municipality & etenders.gov.za",
-    createdAt: "2026-10-15T12:00:00.000Z"
-  },
-  // 9. Live Western Cape Tender: Grass Cutting Suurbraak (Swellendam)
-  {
-    id: "tender-za-wc-009",
-    title: "PROVISION OF GRASS CUTTING SERVICES FOR A 18 MONTH PERIOD (SUURBRAAK)",
-    referenceNumber: "SMQ 15/25/26",
-    issuingDepartment: "Swellendam Municipality (Western Cape)",
-    closingDate: "2026-10-24T12:00:00.000Z",
-    estimatedBudget: "R 680,000.00 (ZAR)",
-    province: "Western Cape",
-    category: "Services: General",
-    extractedComplianceChecklist: {
-      csdRequired: true,
-      sarsPinRequired: true,
-      bbbeeRequired: true,
-      coidaRequired: true,
-      compulsoryBriefing: false,
-      subcontracting30Percent: false,
-      additionalDocuments: [
-        "Municipal MBD 4 Declaration of Interest",
-        "Municipal MBD 6.1 Preference Points Claim",
-        "Proof of Municipal Rates & Services Good Standing",
-        "COIDA Letter of Good Standing",
-        "Equipment Ownership or Rental Commitment"
-      ]
-    },
-    evaluationCriteria: {
-      preferencePointsSystem: "80/20",
-      technicalThresholdPercentage: 60,
-      priceWeight: 80,
-      specificGoalsWeight: 20
-    },
-    rawTextExcerpt: `SWELLENDAM MUNICIPALITY - WESTERN CAPE
-FORMAL TENDER QUOTATION: SMQ 15/25/26
-SERVICES: GENERAL - PROVISION OF GRASS CUTTING AND OPEN SPACE MAINTENANCE FOR A 18 MONTH PERIOD (SUURBRAAK AREA).
-PUBLISHED: 15/10/2026 | CLOSING DATE: 24 OCTOBER 2026 (IN 8 DAYS) AT 12:00 PM.
-MANDATORY RETURNABLES:
-1. National Treasury CSD active MAAA registration.
-2. SARS TCS PIN.
-3. COIDA Certificate of Good Standing.
-4. Evaluation: 80/20 Preferential Point Allocation. Local community upliftment designated criteria apply.`,
-    scrapedSource: "Swellendam Municipality & etenders.gov.za",
-    createdAt: "2026-10-15T12:15:00.000Z"
-  },
-  // 10. Live Western Cape Tender: Grass Cutting Barrydale (Swellendam)
-  {
-    id: "tender-za-wc-010",
-    title: "PROVISION OF GRASS CUTTING SERVICES FOR AN 18 MONTH PERIOD (BARRYDALE)",
-    referenceNumber: "SMQ 16/25/26",
-    issuingDepartment: "Swellendam Municipality (Western Cape)",
-    closingDate: "2026-10-24T12:00:00.000Z",
-    estimatedBudget: "R 650,000.00 (ZAR)",
-    province: "Western Cape",
-    category: "Services: General",
-    extractedComplianceChecklist: {
-      csdRequired: true,
-      sarsPinRequired: true,
-      bbbeeRequired: true,
-      coidaRequired: true,
-      compulsoryBriefing: false,
-      subcontracting30Percent: false,
-      additionalDocuments: [
-        "Municipal MBD 4 Declaration of Interest",
-        "Municipal MBD 6.1 Specific Goals Claim",
-        "Proof of Municipal Utility Account Clear Status",
-        "COIDA Letter of Good Standing",
-        "List of Qualified Operators & Safety Equipment"
-      ]
-    },
-    evaluationCriteria: {
-      preferencePointsSystem: "80/20",
-      technicalThresholdPercentage: 60,
-      priceWeight: 80,
-      specificGoalsWeight: 20
-    },
-    rawTextExcerpt: `SWELLENDAM MUNICIPALITY - WESTERN CAPE
-FORMAL TENDER QUOTATION: SMQ 16/25/26
-SERVICES: GENERAL - PROVISION OF GRASS CUTTING SERVICES FOR AN 18 MONTH PERIOD (BARRYDALE).
-PUBLISHED: 15/10/2026 | CLOSING DATE: 24 OCTOBER 2026 (IN 8 DAYS) AT 12:00 PM.
-CONDITIONS:
-- CSD registered suppliers with active MAAA reference.
-- Tax compliant status verified on SARS eFiling.
-- Valid COIDA Letter of Good Standing.
-- 80/20 Preference Point System (Price: 80, Specific Goals: 20).`,
-    scrapedSource: "Swellendam Municipality & etenders.gov.za",
-    createdAt: "2026-10-15T12:30:00.000Z"
-  },
-  // 11. National Treasury Transversal Hybrid Cloud
-  {
-    id: "tender-za-001",
-    title: "Supply, Delivery, Commissioning and Maintenance of Enterprise Hybrid Cloud IT Infrastructure",
-    referenceNumber: "RT57-2026-ICT",
-    issuingDepartment: "National Treasury of South Africa (Transversal Contracting)",
-    closingDate: "2026-11-28T11:00:00.000Z",
-    estimatedBudget: "R 64,500,000.00 (ZAR)",
-    province: "Gauteng / National",
-    category: "ICT & Technology",
-    extractedComplianceChecklist: {
-      csdRequired: true,
-      sarsPinRequired: true,
-      bbbeeRequired: true,
-      coidaRequired: true,
-      compulsoryBriefing: true,
-      subcontracting30Percent: true,
-      additionalDocuments: [
-        "SBD 1 - Invitation to Bid",
-        "SBD 4 - Bidder Declaration of Interest",
-        "SBD 6.1 - Preference Points Claim in terms of PPR 2022",
-        "OEM Partner Tier 1 Accreditation Letter",
-        "ISO 27001 Information Security Management Certificate",
-        "3x Written Client Contactable Reference Letters (values > R15M)"
-      ]
-    },
-    evaluationCriteria: {
-      preferencePointsSystem: "90/10",
-      technicalThresholdPercentage: 75,
-      priceWeight: 90,
-      specificGoalsWeight: 10
-    },
-    rawTextExcerpt: `BID NUMBER: RT57-2026-ICT
-CLOSING DATE: 28 November 2026 AT 11:00 AM (SOUTH AFRICAN STANDARD TIME)
-ISSUING AUTHORITY: NATIONAL TREASURY, REPUBLIC OF SOUTH AFRICA
-DESCRIPTION: APPOINTMENT OF ACCREDITED SERVICE PROVIDERS FOR THE SUPPLY, DELIVERY, COMMISSIONING AND MAINTENANCE OF ENTERPRISE HYBRID CLOUD IT INFRASTRUCTURE ACROSS ORGANS OF STATE.
-
-1. MANDATORY ELIGIBILITY & RETURNABLE CRITERIA (FAILURE TO COMPLY DISQUALIFIES BID):
-- Bidders must be registered on the Central Supplier Database (CSD) with an active MAAA number. Verified tax compliance status through valid SARS TCS PIN.
-- Valid B-BBEE Status Level Verification Certificate or sworn affidavit (EME/QSE) issued by SANAS-accredited verification agency.
-- Certified copy of COIDA Letter of Good Standing issued by the Compensation Commissioner / FEM.
-- Compulsory clarification virtual briefing session: 10 November 2026 at 10h00 via Microsoft Teams. Attendance register will be locked at 10h15.
-- Pursuant to Preferential Procurement Regulations 2022, 30% designated group subcontracting condition applies for contracts exceeding R30 million to qualifying EMEs/QSEs with minimum 51% black ownership.
-
-2. EVALUATION METHODOLOGY:
-- Phase 1: Mandatory Compliance & Administrative Responsiveness
-- Phase 2: Technical Functionality Threshold: 75% minimum cut-off required to advance.
-- Phase 3: Price and Specific Goals Allocation System: 90/10 Preference Point System applies (Estimated contract value > R50,000,000).
-  * Price: 90 points
-  * Specific Goals (B-BBEE Level & Black Women/Youth Equity): 10 points`,
-    scrapedSource: "National Treasury eTender Portal (etenders.gov.za)",
-    createdAt: "2026-10-10T08:30:00.000Z"
-  },
-  // 12. SANRAL N1 Touws River Resurfacing (Western Cape)
-  {
-    id: "tender-za-002",
-    title: "Routine Road Maintenance & Asphalt Resurfacing on National Route 1 Section 14 (KM 22.0 to KM 64.5)",
-    referenceNumber: "SANRAL/N.001-140-2026/1",
-    issuingDepartment: "South African National Roads Agency SOC Limited (SANRAL)",
-    closingDate: "2026-11-14T14:00:00.000Z",
-    estimatedBudget: "R 38,200,000.00 (ZAR)",
-    province: "Western Cape",
-    category: "Civil & Construction",
-    cidbGradingRequired: "7CE (or 6CE PE Potentially Emerging)",
-    extractedComplianceChecklist: {
-      csdRequired: true,
-      sarsPinRequired: true,
-      bbbeeRequired: true,
-      coidaRequired: true,
-      compulsoryBriefing: true,
-      subcontracting30Percent: true,
-      additionalDocuments: [
-        "CIDB Contractor Registration printout Grade 7CE",
-        "Proof of Registration with SACPCMP for Construction Safety Officer",
-        "Letter of Intent for 10% Performance Guarantee from Registered Bank",
-        "Site Inspection Certificate signed by SANRAL Project Manager",
-        "Local Production & Content Declaration for Cement and Steel components"
-      ]
-    },
-    evaluationCriteria: {
-      preferencePointsSystem: "80/20",
-      technicalThresholdPercentage: 70,
-      priceWeight: 80,
-      specificGoalsWeight: 20
-    },
-    rawTextExcerpt: `TENDER NOTICE NO: SANRAL N.001-140-2026/1
-THE SOUTH AFRICAN NATIONAL ROADS AGENCY SOC LIMITED (SANRAL) INVITES TENDERS FOR:
-ROUTINE ROAD MAINTENANCE AND CRACK SEALING, ASPHALT RESURFACING ON NATIONAL ROUTE 1 SECTION 14 BETWEEN TOUWS RIVER AND MATJIESFONTEIN.
-
-ELIGIBILITY REQUIREMENTS:
-- Contractors must be registered with the Construction Industry Development Board (CIDB) in a contractor grading designation equal to or higher than 7CE (Civil Engineering). Grade 6CE PE contractors may tender.
-- Registration on National Treasury CSD with verified SARS Tax Compliance Status PIN.
-- Valid COIDA Certificate reflecting roadworks classification.
-- Evaluation will follow the 80/20 Preference Point System in accordance with the Preferential Procurement Policy Framework Act (PPPFA) where:
-  * Price = 80 Points
-  * Specific Goals (B-BBEE status & local economic development in target municipality) = 20 Points.
-- Technical threshold: 70 points out of 100 on functionality.
-- Minimum 30% subcontracting to Targeted Enterprises (CIDB grades 1CE to 3CE).`,
-    scrapedSource: "SANRAL Procurement Board & eTender",
-    createdAt: "2026-10-12T10:15:00.000Z"
-  },
-  // 13. City of Cape Town Security Guarding (Western Cape)
-  {
-    id: "tender-za-003",
-    title: "Provision of Integrated Physical Security, Access Control, and Guarding for Municipal Sub-Councils",
-    referenceNumber: "CPT-SEC-2026-109",
-    issuingDepartment: "City of Cape Town Metropolitan Municipality (Safety & Security Directorate)",
-    closingDate: "2026-11-20T10:00:00.000Z",
-    estimatedBudget: "R 18,900,000.00 (ZAR)",
-    province: "Western Cape",
-    category: "Security & Facilities",
-    extractedComplianceChecklist: {
-      csdRequired: true,
-      sarsPinRequired: true,
-      bbbeeRequired: true,
-      coidaRequired: true,
-      compulsoryBriefing: false,
-      subcontracting30Percent: false,
-      additionalDocuments: [
-        "PSIRA Company Registration Certificate (Active & Verified)",
-        "PSIRA Director Registration Certificates for all active Directors",
-        "Public Liability Insurance Cover Letter (Minimum R10 Million)",
-        "Radio Communications ICASA Frequency License",
-        "Proof of Fleet Inspection by Municipal Traffic Officers"
-      ]
-    },
-    evaluationCriteria: {
-      preferencePointsSystem: "80/20",
-      technicalThresholdPercentage: 80,
-      priceWeight: 80,
-      specificGoalsWeight: 20
-    },
-    rawTextExcerpt: `CITY OF CAPE TOWN METROPOLITAN MUNICIPALITY
-TENDER NO: CPT-SEC-2026-109
-DESCRIPTION: PROVISION OF GUARDING, ALARM MONITORING, AND ARMED RESPONSE SERVICES AT CIVIC CENTRES AND COMMUNITY HALLS.
-CLOSING: 20 NOVEMBER 2026 @ 10:00 AM
-
-COMPLIANCE MANDATES:
-1. PSIRA Registration: Bidders and all directors must possess active PSIRA accreditation in good standing.
-2. Central Supplier Database: Full CSD Master Registration report showing tax compliant status.
-3. COIDA: Valid Letter of Good Standing for security services classification.
-4. Preference Points: 80/20 Point System (Price: 80 pts, Specific Goals B-BBEE Level: 20 pts).
-5. Minimum functionality hurdle: 80 points. Bids scoring under 80% on operational methodology and vetted personnel will be declared non-responsive.`,
-    scrapedSource: "City of Cape Town Tender Portal (capetown.gov.za)",
-    createdAt: "2026-10-14T11:45:00.000Z"
-  },
-  // 14. PRASA Fleet Telematics
-  {
-    id: "tender-za-004",
-    title: "Supply and Commissioning of Fleet Telematics, Fuel Sensors, and Real-Time Driver Monitoring",
-    referenceNumber: "PRASA/CRES/HO/2026/08",
-    issuingDepartment: "Passenger Rail Agency of South Africa (PRASA)",
-    closingDate: "2026-12-05T12:00:00.000Z",
-    estimatedBudget: "R 24,000,000.00 (ZAR)",
-    province: "Gauteng",
-    category: "Logistics & Fleet",
-    extractedComplianceChecklist: {
-      csdRequired: true,
-      sarsPinRequired: true,
-      bbbeeRequired: true,
-      coidaRequired: false,
-      compulsoryBriefing: true,
-      subcontracting30Percent: false,
-      additionalDocuments: [
-        "ICASA Type Approval Certificates for GSM and GPS onboard modules",
-        "SBD 4 Declaration of Interest Form signed",
-        "SBD 6.1 Claim Form completed with B-BBEE status affidavit",
-        "Cybersecurity ISO 27001 or SOC 2 Compliance Report for Cloud Telemetry Backend"
-      ]
-    },
-    evaluationCriteria: {
-      preferencePointsSystem: "80/20",
-      technicalThresholdPercentage: 70,
-      priceWeight: 80,
-      specificGoalsWeight: 20
-    },
-    rawTextExcerpt: `PASSENGER RAIL AGENCY OF SOUTH AFRICA (PRASA)
-TENDER: PRASA/CRES/HO/2026/08
-FLEET TELEMATICS & ON-BOARD ASSET MONITORING SYSTEM FOR 450 RAIL MAINTENANCE UTILITY VEHICLES.
-CLOSING: 05 DECEMBER 2026 AT 12:00.
-MANDATORY RETURNABLES: CSD REPORT WITH ACTIVE MAAA NUMBER, SARS TCS PIN, B-BBEE CERTIFICATE/AFFIDAVIT. 80/20 PREFERENTIAL PROCUREMENT POINT SYSTEM.`,
-    scrapedSource: "PRASA E-Procurement Portal",
-    createdAt: "2026-10-08T09:00:00.000Z"
-  }
-];
-
-// src/lib/services/serpDiscovery.ts
-function getCuratedLeads() {
-  return SAMPLE_TENDERS.map((t, idx) => {
-    const closing = typeof t.closingDate === "string" ? t.closingDate : t.closingDate.toISOString();
-    const cleanDate = closing.split("T")[0];
-    return {
-      id: `lead-etender-${idx + 1}`,
-      title: t.title,
-      referenceNumber: t.referenceNumber,
-      department: t.issuingDepartment,
-      closingDate: cleanDate,
-      province: t.province || "National",
-      category: t.category || "Services: General",
-      budgetEst: t.estimatedBudget || "Tender Envelope Evaluation",
-      link: `https://www.etenders.gov.za/home/opportunities?tender=${encodeURIComponent(t.referenceNumber)}`,
-      snippet: t.rawTextExcerpt?.slice(0, 240) || t.title,
-      source: t.scrapedSource || "National Treasury eTender Portal (etenders.gov.za)",
-      csdMandatory: t.extractedComplianceChecklist.csdRequired,
-      cidbGrading: t.cidbGradingRequired,
-      rawSampleText: t.rawTextExcerpt
-    };
-  });
+// src/lib/server/ocdsSync.ts
+var OCDS_BASE = "https://ocds-api.etenders.gov.za/api/OCDSReleases";
+var OCDS_SOURCE_LABEL = "National Treasury eTenders open data (ocds-api.etenders.gov.za)";
+var PORTAL_SOURCE_LABEL = "National Treasury eTenders portal (etenders.gov.za)";
+var PORTAL_BASE = "https://www.etenders.gov.za";
+var OCDS_KEY_PREFIX = "ocds:";
+function createFeedStatus() {
+  return { source: OCDS_SOURCE_LABEL, lastAttemptAt: null, lastSyncedAt: null, lastError: null, warning: null, openCount: 0 };
 }
-async function fetchSouthAfricanTenders(query, province, options = {}) {
-  const allowSerpApi = options.allowSerpApi === true;
-  let leads = getCuratedLeads();
-  let isLive = false;
-  let serpApiConsumed = false;
-  let source = allowSerpApi ? "National Treasury eTender Portal (etenders.gov.za & Western Cape)" : "Sample tender feed (offline fixtures - live lookup reserved for paying customers)";
-  if (allowSerpApi && typeof window === "undefined") {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2e3);
-      const testRes = await fetch("https://www.etenders.gov.za/Home/tenderDetails?id=1", {
-        signal: controller.signal,
-        headers: {
-          "Accept": "application/json, text/javascript, */*; q=0.01",
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-        }
-      });
-      clearTimeout(timeoutId);
-      if (testRes.ok) {
-        isLive = true;
-        source = "Live eTenders Portal (etenders.gov.za & Western Cape Municipalities)";
-      }
-    } catch (err) {
-    }
-  }
-  const apiKey = allowSerpApi && typeof process !== "undefined" ? process.env?.SERPAPI_API_KEY : void 0;
-  if (apiKey && apiKey !== "MY_SERPAPI_KEY") {
-    try {
-      const q = query ? `${query} site:gov.za "tender" "CSD"` : 'site:gov.za "tender" OR "RFP" "closing date" "CSD"';
-      const searchResults = await getJson({
-        engine: "google",
-        q,
-        gl: "za",
-        hl: "en",
-        api_key: apiKey
-      });
-      const serpLeads = (searchResults.organic_results || []).map((item, idx) => {
-        const title = item.title || "South African Public Sector RFP";
-        const snippet = item.snippet || "";
-        const isCidb = snippet.match(/([1-9][A-Z]{2})/i);
-        return {
-          id: "serp-" + idx,
-          title,
-          referenceNumber: `SA-GOV-2026-${100 + idx}`,
-          department: item.displayed_link || "South African Organ of State",
-          closingDate: new Date(Date.now() + (14 + idx * 3) * 24 * 60 * 60 * 1e3).toISOString().split("T")[0],
-          province: province || "National / South Africa",
-          category: snippet.toLowerCase().includes("construction") || snippet.toLowerCase().includes("road") ? "Civil & Construction" : "ICT & Technology",
-          budgetEst: "Tender Envelope Quotation",
-          link: item.link,
-          snippet,
-          source: "SerpApi Live Google South Africa",
-          csdMandatory: true,
-          cidbGrading: isCidb ? isCidb[1].toUpperCase() : void 0,
-          rawSampleText: `${title}
-${snippet}
-Source: ${item.link}`
-        };
-      });
-      if (serpLeads.length > 0) {
-        leads = [...leads, ...serpLeads];
-        serpApiConsumed = true;
-      }
-    } catch (err) {
-      console.warn("[SerpApi] Live query fallback:", err.message);
-    }
-  }
-  let filtered = leads;
-  if (province && province !== "All Provinces") {
-    const provLower = province.toLowerCase();
-    filtered = filtered.filter(
-      (l) => l.province.toLowerCase().includes(provLower) || province !== "Western Cape" && l.province.toLowerCase().includes("national")
-    );
-  }
-  if (query && query.trim()) {
-    const qLower = query.toLowerCase();
-    filtered = filtered.filter(
-      (l) => l.title.toLowerCase().includes(qLower) || l.department.toLowerCase().includes(qLower) || l.category.toLowerCase().includes(qLower) || l.referenceNumber.toLowerCase().includes(qLower) || l.snippet.toLowerCase().includes(qLower)
-    );
-  }
+function clean(text) {
+  return typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
+}
+function findCidbGrade(text) {
+  const m = text.match(/\b([1-9])\s?(CE|GB|ME|EP|SQ|SH|SO|EB)\b/i);
+  return m ? `${m[1]}${m[2].toUpperCase()}` : void 0;
+}
+function mapOcdsRelease(release, now) {
+  const tender = release?.tender;
+  if (!tender?.id) return null;
+  const end = tender.tenderPeriod?.endDate;
+  const endMs = end ? Date.parse(end) : NaN;
+  if (Number.isNaN(endMs) || endMs <= now.getTime()) return null;
+  const description = clean(tender.description);
+  const title = clean(tender.title) || description.slice(0, 120) || `Tender ${tender.id}`;
+  const amount = Number(tender.value?.amount);
+  const docs = Array.isArray(tender.documents) ? tender.documents : [];
   return {
-    success: true,
-    leads: filtered,
-    source,
-    isLiveEtendersPortal: isLive,
-    serpApiConsumed,
-    syncedCount: leads.length
+    title,
+    referenceNumber: String(tender.id),
+    issuingDepartment: clean(tender.procuringEntity?.name) || clean(release.buyer?.name),
+    closingDate: new Date(endMs).toISOString(),
+    province: "",
+    category: clean(tender.mainProcurementCategory),
+    estimatedBudget: amount > 0 ? `R ${amount.toLocaleString("en-ZA")}` : "",
+    cidbGradingRequired: findCidbGrade(`${title} ${description}`),
+    rawTextExcerpt: description,
+    sourceUrl: `https://www.etenders.gov.za/Home/opportunities?id=${encodeURIComponent(String(tender.id))}`,
+    documents: docs.filter((d) => typeof d?.url === "string" && d.url.startsWith("https://www.etenders.gov.za/")).map((d) => ({ title: clean(d.title), url: d.url })),
+    publishedAt: tender.tenderPeriod?.startDate || release.date || null,
+    requirementsKnown: false,
+    source: OCDS_SOURCE_LABEL
   };
+}
+var fmt = (d) => d.toISOString().slice(0, 10);
+var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function fetchOpenTenders(opts = {}) {
+  const doFetch = opts.fetchImpl || fetch;
+  const now = opts.now || /* @__PURE__ */ new Date();
+  const days = opts.days ?? 30;
+  const pageSize = opts.pageSize ?? 100;
+  const maxPages = opts.maxPages ?? 30;
+  const retryDelay = opts.retryDelayMs ?? 1500;
+  const from = fmt(new Date(now.getTime() - days * 864e5));
+  const to = fmt(new Date(now.getTime() + 864e5));
+  const byId = /* @__PURE__ */ new Map();
+  let failedPages = 0;
+  let okPages = 0;
+  let lastStatus = 0;
+  for (let page = 1; page <= maxPages; page++) {
+    const url = `${OCDS_BASE}?PageNumber=${page}&PageSize=${pageSize}&dateFrom=${from}&dateTo=${to}`;
+    let body = null;
+    for (let attempt = 1; attempt <= 3 && !body; attempt++) {
+      try {
+        const res = await doFetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(3e4) });
+        lastStatus = res.status;
+        if (res.ok) body = await res.json();
+      } catch {
+      }
+      if (!body && attempt < 3) await sleep(retryDelay);
+    }
+    if (!body) {
+      failedPages += 1;
+      if (failedPages >= 3 && okPages === 0) break;
+      continue;
+    }
+    okPages += 1;
+    const releases = Array.isArray(body?.releases) ? body.releases : [];
+    for (const r of releases) {
+      const rec = mapOcdsRelease(r, now);
+      if (rec) byId.set(rec.referenceNumber, rec);
+    }
+    if (releases.length < pageSize || !body?.links?.next) break;
+  }
+  if (okPages === 0) throw new Error(`OCDS API answered ${lastStatus || "no response"}`);
+  return { records: Array.from(byId.values()), failedPages };
+}
+function portalDateToIso(value) {
+  if (typeof value !== "string" || !value) return null;
+  const hasZone = /([zZ]|[+-]\d\d:?\d\d)$/.test(value);
+  const ms = Date.parse(hasZone ? value : `${value}+02:00`);
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
+}
+var GUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function portalDocuments(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const d of list) {
+    if (!d || d.active === false || typeof d.supportDocumentID !== "string" || !GUID_RE.test(d.supportDocumentID)) continue;
+    const ext = /^\.[a-z0-9]{2,5}$/i.test(String(d.extension || "")) ? String(d.extension).toLowerCase() : "";
+    const name = clean(d.fileName) || `${d.supportDocumentID}${ext}`;
+    out.push({
+      title: name,
+      url: `${PORTAL_BASE}/Home/Download?blobName=${d.supportDocumentID}${ext}&downloadedFileName=${encodeURIComponent(name)}`
+    });
+  }
+  return out;
+}
+function shortTitle(text, max = 200) {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const sp = cut.lastIndexOf(" ");
+  return `${(sp > 80 ? cut.slice(0, sp) : cut).replace(/[\s,;:-]+$/, "")}...`;
+}
+function mapPortalRow(row, now) {
+  if (!row || row.id == null) return null;
+  const closing = portalDateToIso(row.closing_Date);
+  if (!closing || Date.parse(closing) <= now.getTime()) return null;
+  const description = clean(row.description);
+  const ref = clean(row.tender_No) || String(row.id);
+  return {
+    title: shortTitle(description) || `Tender ${ref}`,
+    referenceNumber: ref,
+    issuingDepartment: clean(row.department) || clean(row.organ_of_State),
+    closingDate: closing,
+    province: clean(row.province),
+    category: clean(row.category),
+    estimatedBudget: "",
+    cidbGradingRequired: findCidbGrade(description),
+    rawTextExcerpt: description,
+    sourceUrl: `${PORTAL_BASE}/Home/opportunities?id=${encodeURIComponent(String(row.id))}`,
+    documents: portalDocuments(row.supportDocument),
+    publishedAt: portalDateToIso(row.date_Published),
+    requirementsKnown: false,
+    source: PORTAL_SOURCE_LABEL
+  };
+}
+async function fetchPortalOpenTenders(opts = {}) {
+  const doFetch = opts.fetchImpl || fetch;
+  const now = opts.now || /* @__PURE__ */ new Date();
+  const length = opts.pageSize ?? 100;
+  const maxPages = opts.maxPages ?? 40;
+  const retryDelay = opts.retryDelayMs ?? 1500;
+  const politeDelay = opts.retryDelayMs === 0 ? 0 : 400;
+  const byRef = /* @__PURE__ */ new Map();
+  let failedPages = 0;
+  let okPages = 0;
+  let lastStatus = 0;
+  let total = Infinity;
+  for (let page = 0; page < maxPages && page * length < total; page++) {
+    const url = `${PORTAL_BASE}/Home/PaginatedTenderOpportunities?draw=${page + 1}&start=${page * length}&length=${length}&status=1&order%5B0%5D%5Bcolumn%5D=2&order%5B0%5D%5Bdir%5D=desc`;
+    let body = null;
+    for (let attempt = 1; attempt <= 3 && !body; attempt++) {
+      try {
+        const res = await doFetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(3e4) });
+        lastStatus = res.status;
+        if (res.ok) body = await res.json();
+      } catch {
+      }
+      if (!body && attempt < 3) await sleep(retryDelay);
+    }
+    if (!body || !Array.isArray(body.data)) {
+      failedPages += 1;
+      body = null;
+      if (okPages === 0 && failedPages >= 2) break;
+      continue;
+    }
+    okPages += 1;
+    if (typeof body.recordsTotal === "number") total = body.recordsTotal;
+    for (const row of body.data) {
+      const rec = mapPortalRow(row, now);
+      if (rec) byRef.set(rec.referenceNumber, rec);
+    }
+    if (body.data.length < length) break;
+    if (politeDelay) await sleep(politeDelay);
+  }
+  if (okPages === 0) throw new Error(`eTenders portal answered ${lastStatus || "no response"}`);
+  return { records: Array.from(byRef.values()), failedPages };
+}
+async function refreshOcdsFeed(store, status, opts = {}) {
+  const now = opts.now || /* @__PURE__ */ new Date();
+  status.lastAttemptAt = now.toISOString();
+  try {
+    let result;
+    let sourceLabel = PORTAL_SOURCE_LABEL;
+    try {
+      if (opts.source === "ocds") throw new Error("portal skipped");
+      result = await fetchPortalOpenTenders({ ...opts, now });
+    } catch (portalErr) {
+      if (opts.source === "portal") throw portalErr;
+      result = await fetchOpenTenders({ ...opts, now });
+      sourceLabel = OCDS_SOURCE_LABEL;
+    }
+    const { records, failedPages } = result;
+    status.source = sourceLabel;
+    for (const key of Array.from(store.keys())) if (key.startsWith(OCDS_KEY_PREFIX)) store.delete(key);
+    for (const r of records) store.set(OCDS_KEY_PREFIX + r.referenceNumber, r);
+    status.openCount = records.length;
+    status.lastSyncedAt = now.toISOString();
+    status.lastError = null;
+    status.warning = failedPages > 0 ? `${failedPages} page${failedPages === 1 ? "" : "s"} could not be read; the list may be incomplete.` : null;
+  } catch (err) {
+    status.lastError = String(err?.message || err).slice(0, 200);
+  }
+  return status;
 }
 
 // src/lib/services/localModelDetector.ts
@@ -1596,59 +1444,476 @@ async function detectLocalModels(customEndpoint) {
 }
 
 // src/lib/server/tenderFeed.ts
-function registerTenderFeedRoutes(app2, deps) {
-  const { foundation: foundation2, store } = deps;
-  app2.post("/api/etenders/sync", foundation2.requireAuth, async (req, res) => {
-    try {
-      const allowSerpApi = await foundation2.serpApiAccess(req);
-      const result = await fetchSouthAfricanTenders(void 0, "Western Cape", { allowSerpApi });
-      if (!result.serpApiConsumed) await foundation2.releaseConsumption(req, "serpapi");
-      if (res.destroyed || !await foundation2.repos.tenants.getById(req.auth.tenantId)) return;
-      result.leads.forEach((l) => {
-        const key = JSON.stringify([req.auth.tenantId, l.referenceNumber]);
-        if (!store.has(key)) {
-          store.set(key, {
-            tenantId: req.auth.tenantId,
-            title: l.title,
-            referenceNumber: l.referenceNumber,
-            issuingDepartment: l.department,
-            closingDate: l.closingDate,
-            province: l.province,
-            category: l.category,
-            cidbGradingRequired: l.cidbGrading,
-            estimatedBudget: l.budgetEst,
-            rawTextExcerpt: l.rawSampleText || l.snippet,
-            extractedComplianceChecklist: {
-              csdRequired: l.csdMandatory,
-              sarsPinRequired: true,
-              bbbeeRequired: true,
-              coidaRequired: Boolean(l.cidbGrading),
-              additionalDocuments: ["SBD 1", "SBD 4", "SBD 6.1"]
-            },
-            evaluationCriteria: {
-              preferencePointsSystem: "80/20",
-              technicalThresholdPercentage: 70
-            },
-            createdAt: /* @__PURE__ */ new Date()
-          });
-        }
-      });
-      res.json({
-        success: true,
-        syncedCount: result.syncedCount,
-        westernCapeCount: result.leads.filter((l) => l.province.includes("Western Cape")).length,
-        source: result.source,
-        isLiveEtendersPortal: result.isLiveEtendersPortal,
-        timestamp: (/* @__PURE__ */ new Date()).toISOString()
-      });
-    } catch (err) {
-      res.status(500).json({ success: false, error: err.message });
+init_fieldCrypto();
+
+// src/lib/server/morningShortlist.ts
+var DAY_MS = 24 * 60 * 60 * 1e3;
+function parseClosingDate(value) {
+  if (!value) return null;
+  const d = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+function cidbGradeDigits(grading) {
+  if (!grading) return [];
+  const out = [];
+  for (const m of grading.matchAll(/([1-9])\s*[A-Z]{2}/g)) out.push(Number(m[1]));
+  return out;
+}
+function cidbQualifies(required, held) {
+  const requiredDigits = cidbGradeDigits(required);
+  if (requiredDigits.length === 0) return true;
+  const heldDigits = cidbGradeDigits(held);
+  if (heldDigits.length === 0) return false;
+  const bar = Math.max(...requiredDigits);
+  return heldDigits.some((d) => d <= bar);
+}
+function rankTenderAgainstProfile(tender, profile, now) {
+  const closing = parseClosingDate(tender.closingDate);
+  if (!closing) return null;
+  const daysToClose = Math.ceil((closing.getTime() - now.getTime()) / DAY_MS);
+  if (daysToClose < 0) return null;
+  const requirementsKnown = Boolean(tender.extractedComplianceChecklist);
+  const checklist = tender.extractedComplianceChecklist || {};
+  const met = [];
+  const gaps = [];
+  let applicable = 0;
+  const check = (required, ok, metText, gapText) => {
+    if (!required) return;
+    applicable += 1;
+    if (ok) met.push(metText);
+    else gaps.push(gapText);
+  };
+  const hasCsd = Boolean((profile.csdNumber || "").trim());
+  check(
+    checklist.csdRequired,
+    hasCsd,
+    "CSD registration on file.",
+    "Tender requires CSD registration; profile has no CSD number on file."
+  );
+  const hasSarsPin = Boolean((profile.taxComplianceStatusPin || "").trim()) || Boolean(profile.taxComplianceStatusPinUnavailable);
+  check(
+    checklist.sarsPinRequired,
+    hasSarsPin,
+    "SARS Tax Compliance Status PIN on file.",
+    "Tender requires a SARS Tax Compliance Status PIN; profile has none on file."
+  );
+  const hasBbbee = typeof profile.bbbeeLevel === "number" && profile.bbbeeLevel >= 1 && profile.bbbeeLevel <= 8;
+  check(
+    checklist.bbbeeRequired,
+    hasBbbee,
+    `B-BBEE level ${profile.bbbeeLevel} on file.`,
+    "Tender requires a B-BBEE level; profile has none on file."
+  );
+  check(
+    checklist.coidaRequired,
+    Boolean(profile.coidaGoodStandingValid),
+    "COIDA letter of good standing marked valid.",
+    "Tender requires COIDA good standing; profile does not have it marked valid."
+  );
+  if (tender.cidbGradingRequired) {
+    applicable += 1;
+    if (cidbQualifies(tender.cidbGradingRequired, profile.cidbGrading)) {
+      met.push(`CIDB grading ${profile.cidbGrading} meets the required ${tender.cidbGradingRequired}.`);
+    } else if ((profile.cidbGrading || "").trim()) {
+      gaps.push(`Tender requires CIDB ${tender.cidbGradingRequired}; profile holds ${profile.cidbGrading}.`);
+    } else {
+      gaps.push(`Tender requires CIDB ${tender.cidbGradingRequired}; profile has no CIDB grading on file.`);
     }
+  }
+  let score = applicable === 0 ? 0.5 : met.length / applicable;
+  const tenderProvince = (tender.province || "").toLowerCase();
+  const profileProvince = (profile.province || "").toLowerCase();
+  if (tenderProvince && profileProvince) {
+    if (tenderProvince === profileProvince || tenderProvince === "national") {
+      score += 0.1;
+      met.push(tenderProvince === "national" ? "National tender; open to every province." : `Same province as the profile (${tender.province}).`);
+    } else {
+      score -= 0.1;
+      gaps.push(`Tender is in ${tender.province}; profile is registered in ${profile.province}.`);
+    }
+  }
+  score = Math.max(0, Math.min(1, score));
+  let verdict = gaps.length === 0 ? "ready" : gaps.length === 1 ? "close" : "gaps";
+  if (!requirementsKnown) {
+    verdict = "unchecked";
+    gaps.push("Requirements not read yet. Use Analyze on the tender document to check CSD, SARS, B-BBEE and COIDA.");
+    score = Math.min(score, 0.5);
+  }
+  return {
+    title: tender.title || "Untitled tender",
+    referenceNumber: tender.referenceNumber || "",
+    issuingDepartment: tender.issuingDepartment || "",
+    province: tender.province || "",
+    category: tender.category || "",
+    closingDate: closing.toISOString(),
+    daysToClose,
+    estimatedBudget: tender.estimatedBudget || "",
+    verdict,
+    score,
+    metCount: met.length,
+    gapCount: gaps.length,
+    gaps,
+    met
+  };
+}
+var VERDICT_ORDER = { ready: 0, close: 1, unchecked: 2, gaps: 3 };
+function buildMorningShortlist(tenders, profile, now) {
+  return tenders.map((t) => rankTenderAgainstProfile(t, profile, now)).filter((x) => x !== null).sort(
+    (a, b) => VERDICT_ORDER[a.verdict] - VERDICT_ORDER[b.verdict] || b.score - a.score || a.daysToClose - b.daysToClose
+  );
+}
+
+// src/lib/services/docxReader.ts
+import zlib from "node:zlib";
+var MAX_XML_BYTES = 30 * 1024 * 1024;
+function isZip(buf) {
+  return buf.length > 4 && buf[0] === 80 && buf[1] === 75 && buf[2] === 3 && buf[3] === 4;
+}
+function isOle(buf) {
+  return buf.length > 8 && buf[0] === 208 && buf[1] === 207 && buf[2] === 17 && buf[3] === 224;
+}
+function readZipEntry(buf, wanted) {
+  const min = Math.max(0, buf.length - 65557);
+  let eocd = -1;
+  for (let i = buf.length - 22; i >= min; i--) {
+    if (buf.readUInt32LE(i) === 101010256) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) return null;
+  const count = buf.readUInt16LE(eocd + 10);
+  let p = buf.readUInt32LE(eocd + 16);
+  for (let n = 0; n < count && p + 46 <= buf.length; n++) {
+    if (buf.readUInt32LE(p) !== 33639248) return null;
+    const method = buf.readUInt16LE(p + 10);
+    const csize = buf.readUInt32LE(p + 20);
+    const usize = buf.readUInt32LE(p + 24);
+    const nlen = buf.readUInt16LE(p + 28);
+    const elen = buf.readUInt16LE(p + 30);
+    const clen = buf.readUInt16LE(p + 32);
+    const off = buf.readUInt32LE(p + 42);
+    const name = buf.toString("utf8", p + 46, p + 46 + nlen);
+    if (name === wanted) {
+      if (usize > MAX_XML_BYTES) return null;
+      if (off + 30 > buf.length) return null;
+      const start = off + 30 + buf.readUInt16LE(off + 26) + buf.readUInt16LE(off + 28);
+      const raw2 = buf.subarray(start, start + csize);
+      if (method === 0) return raw2;
+      if (method === 8) {
+        try {
+          return zlib.inflateRawSync(raw2, { maxOutputLength: MAX_XML_BYTES });
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    }
+    p += 46 + nlen + elen + clen;
+  }
+  return null;
+}
+var ENT = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+var decode = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+  if (e[0] === "#") {
+    const code = e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+    return Number.isFinite(code) && code > 0 && code < 1114112 ? String.fromCodePoint(code) : "";
+  }
+  return ENT[e.toLowerCase()] ?? m;
+});
+function readDocx(data) {
+  const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  const xmlBuf = isZip(buf) ? readZipEntry(buf, "word/document.xml") : null;
+  if (!xmlBuf) return { ok: false, text: "", error: "not a readable Word (.docx) file" };
+  const xml = xmlBuf.toString("utf8");
+  const lines = [];
+  for (const para of xml.matchAll(/<w:p[ >][\s\S]*?<\/w:p>/g)) {
+    let line = "";
+    for (const tok of para[0].matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br\s*\/>|<\/w:tc>/g)) {
+      if (tok[0] === "</w:tc>") line += "	";
+      else if (tok[0].startsWith("<w:tab")) line += "	";
+      else if (tok[0].startsWith("<w:br")) line += "\n";
+      else line += decode(tok[1]);
+    }
+    lines.push(line.replace(/[ \t]+$/g, ""));
+  }
+  const text = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return { ok: true, text };
+}
+
+// src/lib/server/ocr.ts
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { PDFParse as PDFParse2 } from "pdf-parse";
+var OCR_MAX_PAGES = 30;
+var OCR_TIME_BUDGET_MS = 15e4;
+var OcrBusyError = class extends Error {
+  constructor() {
+    super("Another scanned document is being read. Try again in a minute.");
+  }
+};
+var busy = false;
+function modelDir() {
+  const req = createRequire(path.join(process.cwd(), "package.json"));
+  return path.dirname(req.resolve("@tesseract.js-data/eng/package.json")) + "/4.0.0_best_int";
+}
+function ocrAvailable() {
+  try {
+    return fs.existsSync(path.join(modelDir(), "eng.traineddata.gz"));
+  } catch {
+    return false;
+  }
+}
+async function ocrPdf(data, opts = {}) {
+  if (busy) throw new OcrBusyError();
+  busy = true;
+  const started = Date.now();
+  const maxPages = opts.maxPages ?? OCR_MAX_PAGES;
+  const budget = opts.budgetMs ?? OCR_TIME_BUDGET_MS;
+  const parser = new PDFParse2({ data });
+  let worker = null;
+  try {
+    const { createWorker } = await import("tesseract.js");
+    const info = await parser.getInfo();
+    const totalPages = info.total || info.pages?.length || 1;
+    worker = await createWorker("eng", 1, { langPath: modelDir(), gzip: true, cacheMethod: "none" });
+    const parts = [];
+    let pagesRead = 0;
+    for (let p = 1; p <= Math.min(totalPages, maxPages); p++) {
+      if (Date.now() - started > budget) break;
+      const shot = await parser.getScreenshot({ partial: [p], scale: 2, imageBuffer: true, imageDataUrl: false });
+      const img = shot.pages?.[0]?.data;
+      if (!img) break;
+      const { data: out } = await worker.recognize(Buffer.from(img));
+      parts.push(String(out.text || "").trim());
+      parts.push(`-- ${p} of ${totalPages} --`);
+      pagesRead++;
+    }
+    const text = parts.filter(Boolean).join("\n").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    return { text, pagesRead, totalPages, stoppedEarly: pagesRead < totalPages };
+  } finally {
+    busy = false;
+    try {
+      await worker?.terminate();
+    } catch {
+    }
+    try {
+      await parser.destroy();
+    } catch {
+    }
+  }
+}
+
+// src/lib/server/documentText.ts
+var MIN_TEXT = 40;
+var isPdf = (b) => b.length > 5 && Buffer.from(b.subarray(0, 5)).toString("latin1") === "%PDF-";
+async function readDocumentText(buf, opts = {}) {
+  if (isPdf(buf)) {
+    const parsed = await extractTextFromPdf(buf);
+    const text = (parsed.text || "").trim();
+    const real = text.replace(/^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/gm, "").trim();
+    if (parsed.success && real.length >= MIN_TEXT) return { ok: true, kind: "pdf", text, pageCount: parsed.pageCount, parsed };
+    if (opts.allowOcr === false) return { ok: false, failure: "no_text", detail: "scanned PDF" };
+    if (!ocrAvailable()) return { ok: false, failure: "ocr_unavailable" };
+    try {
+      const o = await ocrPdf(new Uint8Array(buf));
+      const ocrReal = o.text.replace(/^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/gm, "").trim();
+      if (ocrReal.length < MIN_TEXT) return { ok: false, failure: "no_text", detail: "OCR found no readable text" };
+      return { ok: true, kind: "pdf-ocr", text: o.text, pageCount: o.totalPages, ocr: { pagesRead: o.pagesRead, totalPages: o.totalPages, stoppedEarly: o.stoppedEarly } };
+    } catch (err) {
+      if (err instanceof OcrBusyError) return { ok: false, failure: "ocr_busy" };
+      return { ok: false, failure: "bad_file", detail: "OCR failed" };
+    }
+  }
+  if (isZip(buf)) {
+    const d = readDocx(buf);
+    if (!d.ok) return { ok: false, failure: "unsupported", detail: "zip, Excel or PowerPoint file" };
+    if (d.text.length < MIN_TEXT) return { ok: false, failure: "no_text", detail: "Word file has no text" };
+    return { ok: true, kind: "docx", text: d.text };
+  }
+  if (isOle(buf)) return { ok: false, failure: "unsupported", detail: "old Word .doc or Excel .xls (save as .docx)" };
+  return { ok: false, failure: "unsupported", detail: "unknown file type" };
+}
+
+// src/lib/server/portalDocument.ts
+var PORTAL_HOST = "www.etenders.gov.za";
+var MAX_DOC_BYTES = 25 * 1024 * 1024;
+var MAX_DOCS_PER_TENDER = 3;
+var MAX_TEXT_CHARS = 15e5;
+var FETCH_TIMEOUT_MS = 45e3;
+function isPortalDownloadUrl(raw2) {
+  try {
+    const u = new URL(raw2);
+    return u.protocol === "https:" && u.hostname.toLowerCase() === PORTAL_HOST && u.pathname.toLowerCase() === "/home/download";
+  } catch {
+    return false;
+  }
+}
+async function readCapped(res, cap) {
+  const declared = Number(res.headers.get("content-length") || 0);
+  if (declared > cap) return null;
+  if (!res.body) {
+    const b = Buffer.from(await res.arrayBuffer());
+    return b.length > cap ? null : b;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  for (; ; ) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > cap) {
+      await reader.cancel().catch(() => void 0);
+      return null;
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
+}
+async function readPortalDocument(doc, opts = {}) {
+  const title = doc.title || "document";
+  if (!isPortalDownloadUrl(doc.url)) return { ok: false, failure: "not_allowed", title };
+  const doFetch = opts.fetchImpl || fetch;
+  const cap = opts.maxBytes ?? MAX_DOC_BYTES;
+  let buf;
+  try {
+    const res = await doFetch(doc.url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), headers: { "user-agent": "TenderAgent/1.0 (public tender documents)" } });
+    if (!res.ok) return { ok: false, failure: "upstream", detail: `portal answered ${res.status}`, title };
+    buf = await readCapped(res, cap);
+  } catch (err) {
+    return { ok: false, failure: "upstream", detail: err?.name === "TimeoutError" ? "portal timed out" : "portal not reachable", title };
+  }
+  if (!buf) return { ok: false, failure: "too_large", detail: `over ${Math.round(cap / 1024 / 1024)} MB`, title };
+  const got = await readDocumentText(buf);
+  if (!got.ok) {
+    const failure = got.failure === "unsupported" || got.failure === "bad_file" ? "not_pdf" : got.failure === "ocr_busy" ? "ocr_busy" : got.failure === "ocr_unavailable" ? "ocr_unavailable" : "no_text";
+    return { ok: false, failure, detail: got.detail, title, bytes: buf.length };
+  }
+  return { ok: true, title, text: got.text, pageCount: got.pageCount, bytes: buf.length, kind: got.kind, ocr: got.ocr };
+}
+var REASON = {
+  not_allowed: "link is not an eTenders download",
+  too_large: "file is too large to read here",
+  not_pdf: "not a PDF or Word (.docx) file, so it is not read here",
+  upstream: "the portal did not return it",
+  no_text: "no readable text found, even after trying OCR",
+  ocr_busy: "another scanned document is being read, try again in a minute",
+  ocr_unavailable: "it is a scan and OCR is not available on this server"
+};
+async function readTenderDocuments(docs, opts = {}) {
+  const empty = { text: "", truncated: false, read: [], skipped: [] };
+  if (!docs.length) {
+    return { success: false, ...empty, error: "no_document", message: "The eTenders portal lists no document for this tender." };
+  }
+  const read = [];
+  const skipped = [];
+  const parts = [];
+  let tried = 0;
+  for (const d of docs) {
+    if (tried >= MAX_DOCS_PER_TENDER) {
+      skipped.push({ title: d.title, reason: `only the first ${MAX_DOCS_PER_TENDER} documents are read` });
+      continue;
+    }
+    tried++;
+    const r = await readPortalDocument(d, opts);
+    if (r.ok && r.text) {
+      parts.push(docs.length > 1 ? `--- ${r.title} ---
+${r.text}` : r.text);
+      read.push({ title: r.title, pages: r.pageCount || 1, kind: r.kind, ...r.ocr ? { ocr: r.ocr } : {} });
+    } else {
+      skipped.push({ title: r.title, reason: REASON[r.failure || "upstream"] + (r.failure === "upstream" && r.detail ? ` (${r.detail})` : "") });
+    }
+  }
+  if (!read.length) {
+    return { success: false, ...empty, skipped, error: "unreadable", message: `Could not read the tender document: ${skipped.map((s) => `${s.title} (${s.reason})`).join("; ")}.` };
+  }
+  let text = parts.join("\n\n");
+  let truncated = false;
+  if (text.length > MAX_TEXT_CHARS) {
+    text = text.slice(0, MAX_TEXT_CHARS);
+    truncated = true;
+  }
+  return { success: true, text, truncated, read, skipped, usedOcr: read.some((r) => r.kind === "pdf-ocr") };
+}
+
+// src/lib/server/tenderFeed.ts
+var MIN_MANUAL_REFRESH_MS = 5 * 60 * 1e3;
+var DOC_WINDOW_MS = 10 * 60 * 1e3;
+var DOC_MAX_PER_WINDOW = 20;
+function registerTenderFeedRoutes(app2, deps) {
+  const { foundation: foundation2, store, refresh } = deps;
+  const status = deps.status || createFeedStatus();
+  const readDocuments = deps.readDocuments || ((docs) => readTenderDocuments(docs));
+  const docHits = /* @__PURE__ */ new Map();
+  app2.post("/api/etenders/document", foundation2.requireAuth, async (req, res) => {
+    const ref = typeof req.body?.referenceNumber === "string" ? req.body.referenceNumber.trim() : "";
+    const rec = ref ? Array.from(store.values()).find((t) => !t.tenantId && t.referenceNumber === ref) : null;
+    if (!rec) {
+      res.status(404).json({ success: false, error: "unknown_tender", message: "That tender is not in the current feed." });
+      return;
+    }
+    const now = Date.now();
+    const hits = (docHits.get(req.auth.tenantId) || []).filter((t) => now - t < DOC_WINDOW_MS);
+    if (hits.length >= DOC_MAX_PER_WINDOW) {
+      res.status(429).json({ success: false, error: "rate_limited", message: "Too many document pulls. Try again in a few minutes." });
+      return;
+    }
+    hits.push(now);
+    docHits.set(req.auth.tenantId, hits);
+    const docs = Array.isArray(rec.documents) ? rec.documents : [];
+    const result = await readDocuments(docs);
+    res.status(result.success ? 200 : result.error === "no_document" ? 404 : 422).json(result);
+  });
+  app2.post("/api/etenders/sync", foundation2.requireAuth, async (_req, res) => {
+    const last = status.lastAttemptAt ? Date.parse(status.lastAttemptAt) : 0;
+    const tooSoon = Date.now() - last < MIN_MANUAL_REFRESH_MS;
+    if (!tooSoon && refresh) await refresh();
+    res.json({ success: true, refreshed: !tooSoon && Boolean(refresh), status });
+  });
+  app2.get("/api/scrape", (req, res) => {
+    const q = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
+    const province = typeof req.query.province === "string" ? req.query.province : "";
+    let records = Array.from(store.values()).filter((t) => !t.tenantId && t.closingDate && Date.parse(t.closingDate) > Date.now());
+    if (q) records = records.filter((t) => `${t.title} ${t.issuingDepartment} ${t.referenceNumber} ${t.rawTextExcerpt}`.toLowerCase().includes(q));
+    if (province && province !== "All Provinces") records = records.filter((t) => (t.province || "").toLowerCase().includes(province.toLowerCase()));
+    records.sort((a, b) => Date.parse(a.closingDate) - Date.parse(b.closingDate));
+    const leads = records.map((t) => ({
+      id: `ocds-${t.referenceNumber}`,
+      title: t.title,
+      referenceNumber: t.referenceNumber,
+      department: t.issuingDepartment || "",
+      closingDate: t.closingDate,
+      province: t.province || "",
+      category: t.category || "",
+      budgetEst: t.estimatedBudget || "",
+      link: t.sourceUrl || "",
+      snippet: String(t.rawTextExcerpt || "").slice(0, 240),
+      source: t.source || status.source,
+      csdMandatory: false,
+      cidbGrading: t.cidbGradingRequired,
+      rawSampleText: t.rawTextExcerpt,
+      documents: t.documents || [],
+      documentCount: Array.isArray(t.documents) ? t.documents.length : 0
+    }));
+    res.json({ success: true, leads, count: leads.length, source: leads.length ? status.source : "No tenders loaded yet", status });
   });
   app2.get("/api/tenders", (req, res) => {
     let tenders = Array.from(store.values());
     tenders = req.auth ? tenders.filter((t) => !t.tenantId || t.tenantId === req.auth.tenantId) : tenders.filter((t) => !t.tenantId);
-    res.json({ success: true, count: tenders.length, tenders });
+    res.json({ success: true, count: tenders.length, tenders, status });
+  });
+  app2.get("/api/shortlist", foundation2.requireAuth, async (req, res) => {
+    const stored = await foundation2.repos.profiles.get(req.auth.tenantId);
+    const profile = stored ? profileForClient(foundation2.config.profileFieldKey, stored.profile) : {};
+    const tenders = Array.from(store.values()).filter(
+      (t) => !t.tenantId || t.tenantId === req.auth.tenantId
+    );
+    const docCounts = /* @__PURE__ */ new Map();
+    for (const t of tenders) docCounts.set(t.referenceNumber, Array.isArray(t.documents) ? t.documents.length : 0);
+    const items = buildMorningShortlist(tenders, profile, /* @__PURE__ */ new Date()).map((i) => ({ ...i, documentCount: docCounts.get(i.referenceNumber) || 0 }));
+    res.json({ success: true, count: items.length, items, generatedAt: (/* @__PURE__ */ new Date()).toISOString(), status });
   });
 }
 
@@ -1812,7 +2077,7 @@ import { Router as Router3 } from "express";
 var PLANS = [
   {
     id: "standard_monthly",
-    name: "Standard (provisional R250/month)",
+    name: "Standard (R250/month)",
     priceCentsZAR: 25e3,
     interval: "monthly",
     includedAnalyses: 60,
@@ -1867,11 +2132,14 @@ function loadConfig(env = process.env) {
     betaCampaign: env.BETA_CAMPAIGN_JSON ? JSON.parse(env.BETA_CAMPAIGN_JSON) : void 0,
     authRequired: env.AUTH_REQUIRED === "true",
     accountDeletionEnabled: env.ACCOUNT_DELETION_ENABLED === "true",
+    restoreReconciliationRequired: env.RESTORE_RECONCILIATION === "required",
     plans: PLANS,
     authRateLimit: { maxAttempts: Number(env.AUTH_RATE_LIMIT_MAX || 10), windowMs: Number(env.AUTH_RATE_LIMIT_WINDOW_MS || 10 * 60 * 1e3) },
     sessionTtlHours: Number(env.SESSION_TTL_HOURS || 24 * 7),
     pastDueGraceDays: Number(env.PAST_DUE_GRACE_DAYS || 3),
     mockBillingSecret: env.MOCK_BILLING_SECRET || "",
+    paystackSecretKey: env.PAYSTACK_SECRET_KEY || "",
+    paystackPlanCode: env.PAYSTACK_PLAN_CODE || "",
     minPasswordLength: Number(env.MIN_PASSWORD_LENGTH || 10),
     store: env.STORE === "mongo" ? "mongo" : env.STORE === "postgres" ? "postgres" : "memory",
     mongoUri: env.MONGODB_URI || "",
@@ -1880,6 +2148,7 @@ function loadConfig(env = process.env) {
     publicOrigin: env.PUBLIC_ORIGIN || "",
     trustProxy: env.TRUST_PROXY === void 0 ? false : env.TRUST_PROXY === "false" ? false : env.TRUST_PROXY || true,
     adminUserIds: (env.ADMIN_USER_IDS || "").split(",").map((s) => s.trim()).filter(Boolean),
+    adminMfaEnforced: env.ADMIN_MFA_ENFORCED !== "false",
     profileFieldKey: env.PROFILE_FIELD_KEY || ""
   };
 }
@@ -1974,6 +2243,7 @@ function createMemoryRepos() {
   const usersById = /* @__PURE__ */ new Map();
   const usersByEmail = /* @__PURE__ */ new Map();
   const sessionsById = /* @__PURE__ */ new Map();
+  const mfaByUserId = /* @__PURE__ */ new Map();
   const sessionsByToken = /* @__PURE__ */ new Map();
   const entitlements = /* @__PURE__ */ new Map();
   const billingEventIds = /* @__PURE__ */ new Map();
@@ -1983,18 +2253,26 @@ function createMemoryRepos() {
   const pilotChanges = [];
   const pilotInvites = /* @__PURE__ */ new Map();
   const applications = /* @__PURE__ */ new Map();
+  const deletionLedger = /* @__PURE__ */ new Map();
   const clone = (v) => structuredClone(v);
   const repos = {
+    deletionLedger: {
+      async list() {
+        return [...deletionLedger.values()].map((e) => ({ ...e }));
+      }
+    },
     accountDeletion: {
       async erase(tenantId) {
         if (!tenants.has(tenantId)) return;
         if (hasExternalBilling(entitlements.get(tenantId)?.providerName, entitlements.get(tenantId)?.providerSubscriptionRef) || [...billingEventIds.values()].some((e) => e.tenantId === tenantId && hasExternalBilling(e.provider))) {
           throw new AccountDeletionError("billing_resolution_required");
         }
+        if (!deletionLedger.has(tenantId)) deletionLedger.set(tenantId, { tenantId, erasedAt: /* @__PURE__ */ new Date() });
         for (const [id, u] of usersById) if (u.tenantId === tenantId) {
           usersById.delete(id);
           usersByEmail.delete(u.email.toLowerCase());
         }
+        for (const [uid, m] of mfaByUserId) if (m.tenantId === tenantId) mfaByUserId.delete(uid);
         for (const [id, v] of sessionsById) if (v.tenantId === tenantId) {
           sessionsById.delete(id);
           sessionsByToken.delete(v.tokenHash);
@@ -2086,8 +2364,37 @@ function createMemoryRepos() {
         return u ? clone(u) : null;
       }
     },
+    mfa: {
+      async get(userId) {
+        const m = mfaByUserId.get(userId);
+        return m ? clone(m) : null;
+      },
+      async put(m) {
+        mfaByUserId.set(m.userId, clone(m));
+      },
+      async delete(userId) {
+        mfaByUserId.delete(userId);
+      },
+      // Single-threaded event loop: check-and-mutate in one synchronous turn is atomic.
+      async consumeRecoveryCode(userId, hash) {
+        const m = mfaByUserId.get(userId);
+        if (!m || !m.recoveryHashes.includes(hash)) return false;
+        m.recoveryHashes = m.recoveryHashes.filter((x) => x !== hash);
+        return true;
+      },
+      async stampTotpCounter(userId, counter) {
+        const m = mfaByUserId.get(userId);
+        if (!m || counter <= m.lastTotpCounter) return false;
+        m.lastTotpCounter = counter;
+        return true;
+      }
+    },
     sessions: {
       async create(s) {
+        sessionsById.set(s.id, clone(s));
+        sessionsByToken.set(s.tokenHash, clone(s));
+      },
+      async update(s) {
         sessionsById.set(s.id, clone(s));
         sessionsByToken.set(s.tokenHash, clone(s));
       },
@@ -2101,12 +2408,27 @@ function createMemoryRepos() {
           sessionsById.delete(id);
           sessionsByToken.delete(s.tokenHash);
         }
+      },
+      async pruneExpired(now) {
+        let removed = 0;
+        for (const [id, v] of sessionsById) if (v.expiresAt.getTime() <= now.getTime()) {
+          sessionsById.delete(id);
+          sessionsByToken.delete(v.tokenHash);
+          removed++;
+        }
+        return removed;
       }
     },
     entitlements: {
       async get(tenantId) {
         const e = entitlements.get(tenantId);
         return e ? clone(e) : null;
+      },
+      async getByProviderRef(provider, ref) {
+        for (const e of entitlements.values()) {
+          if (e.providerName === provider && e.providerSubscriptionRef === ref) return clone(e);
+        }
+        return null;
       },
       async put(e) {
         entitlements.set(e.tenantId, clone(e));
@@ -2213,7 +2535,7 @@ function createMemoryRepos() {
 }
 
 // src/lib/server/auth.ts
-import { randomBytes as randomBytes3, createHash as createHash2 } from "node:crypto";
+import { randomBytes as randomBytes5, createHash as createHash3 } from "node:crypto";
 import { Router } from "express";
 
 // src/lib/server/passwords.ts
@@ -2255,7 +2577,7 @@ async function verifyPassword(password, stored) {
 var SESSION_COOKIE = "ta_session";
 var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 function hashToken(token) {
-  return createHash2("sha256").update(token).digest("hex");
+  return createHash3("sha256").update(token).digest("hex");
 }
 function parseCookies(header) {
   const out = {};
@@ -2281,16 +2603,19 @@ function setSessionCookie(res, token, maxAgeMs, secure) {
 function clearSessionCookie(res) {
   res.setHeader("Set-Cookie", `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
 }
-async function createSession(repos, config, user) {
-  const token = randomBytes3(32).toString("base64url");
+async function createSession(repos, config, user, opts = {}) {
+  const token = randomBytes5(32).toString("base64url");
   const now = /* @__PURE__ */ new Date();
+  const ttl = opts.ttlMs ?? config.sessionTtlHours * 60 * 60 * 1e3;
   const session = {
-    id: randomBytes3(16).toString("hex"),
+    id: randomBytes5(16).toString("hex"),
     userId: user.id,
     tenantId: user.tenantId,
     tokenHash: hashToken(token),
-    expiresAt: new Date(now.getTime() + config.sessionTtlHours * 60 * 60 * 1e3),
-    createdAt: now
+    expiresAt: new Date(now.getTime() + ttl),
+    createdAt: now,
+    mfaVerified: opts.mfaVerified === true,
+    pendingMfa: opts.pendingMfa === true
   };
   await repos.sessions.create(session);
   return { token, session };
@@ -2299,13 +2624,14 @@ async function resolveSession(repos, token) {
   if (!token) return null;
   const session = await repos.sessions.getByTokenHash(hashToken(token));
   if (!session) return null;
+  if (session.pendingMfa) return null;
   if (session.expiresAt.getTime() <= Date.now()) {
     await repos.sessions.delete(session.id);
     return null;
   }
   const user = await repos.users.getById(session.userId);
   if (!user) return null;
-  return { userId: user.id, tenantId: user.tenantId, email: user.email };
+  return { userId: user.id, tenantId: user.tenantId, email: user.email, mfaVerified: session.mfaVerified === true };
 }
 function createSessionMiddleware(repos) {
   return async (req, _res, next) => {
@@ -2385,12 +2711,12 @@ function createAuthRouter(repos, config) {
       }
       const now = /* @__PURE__ */ new Date();
       const tenant = {
-        id: randomBytes3(16).toString("hex"),
+        id: randomBytes5(16).toString("hex"),
         companyName: typeof companyName === "string" && companyName.trim() ? companyName.trim() : email,
         createdAt: now
       };
       const user = {
-        id: randomBytes3(16).toString("hex"),
+        id: randomBytes5(16).toString("hex"),
         tenantId: tenant.id,
         email: email.toLowerCase(),
         passwordHash: await hashPassword(password),
@@ -2423,9 +2749,17 @@ function createAuthRouter(repos, config) {
         res.status(401).json({ success: false, error: "invalid_credentials" });
         return;
       }
+      const isAdmin = config.adminUserIds.includes(user.id);
+      const mfa = isAdmin ? await repos.mfa.get(user.id) : null;
+      if (isAdmin && mfa?.enabled) {
+        const pending = await createSession(repos, config, user, { pendingMfa: true, ttlMs: 10 * 60 * 1e3 });
+        setSessionCookie(res, pending.token, 10 * 60 * 1e3, isSecureRequest(req, config));
+        res.json({ success: true, mfaRequired: true });
+        return;
+      }
       const { token } = await createSession(repos, config, user);
       setSessionCookie(res, token, config.sessionTtlHours * 60 * 60 * 1e3, isSecureRequest(req, config));
-      res.json({ success: true, tenantId: user.tenantId, email: user.email, userId: user.id, isAdmin: config.adminUserIds.includes(user.id) });
+      res.json({ success: true, tenantId: user.tenantId, email: user.email, userId: user.id, isAdmin, mfaSetupRequired: isAdmin && !mfa?.enabled });
     } catch (err) {
       res.status(500).json({ success: false, error: err.message });
     }
@@ -2443,6 +2777,110 @@ function createAuthRouter(repos, config) {
       res.status(500).json({ success: false, error: err.message });
     }
   });
+  const mfaLimiter = createRateLimiter(5, 5 * 60 * 1e3);
+  router.post("/auth/mfa/verify", async (req, res) => {
+    try {
+      const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+      const session = token ? await repos.sessions.getByTokenHash(hashToken(token)) : null;
+      if (!session || !session.pendingMfa) {
+        res.status(401).json({ success: false, error: "mfa_not_pending" });
+        return;
+      }
+      if (session.expiresAt.getTime() <= Date.now()) {
+        await repos.sessions.delete(session.id);
+        res.status(401).json({ success: false, error: "mfa_pending_expired" });
+        return;
+      }
+      const key = `mfa:${session.userId}`;
+      if (!mfaLimiter.peek(key)) {
+        res.status(429).json({ success: false, error: "too_many_attempts" });
+        return;
+      }
+      const { code } = req.body || {};
+      if (typeof code !== "string" || !code.trim()) {
+        res.status(400).json({ success: false, error: "code required" });
+        return;
+      }
+      const { verifySecondFactor: verifySecondFactor2 } = await Promise.resolve().then(() => (init_mfa(), mfa_exports));
+      const result = await verifySecondFactor2(repos, config.profileFieldKey, session.userId, code);
+      if (!result.ok) {
+        mfaLimiter.hit(key);
+        res.status(401).json({ success: false, error: "invalid_code" });
+        return;
+      }
+      await repos.sessions.delete(session.id);
+      const user = await repos.users.getById(session.userId);
+      if (!user) {
+        res.status(401).json({ success: false, error: "not_authenticated" });
+        return;
+      }
+      const full = await createSession(repos, config, user, { mfaVerified: true });
+      setSessionCookie(res, full.token, config.sessionTtlHours * 60 * 60 * 1e3, isSecureRequest(req, config));
+      res.json({ success: true, via: result.via, recoveryCodesLeft: result.recoveryCodesLeft, userId: session.userId, tenantId: session.tenantId, email: user?.email, isAdmin: config.adminUserIds.includes(session.userId) });
+    } catch (err) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+  router.post("/auth/mfa/enroll/start", async (req, res) => {
+    try {
+      if (!req.auth) {
+        res.status(401).json({ success: false, error: "not_authenticated" });
+        return;
+      }
+      const existing = await repos.mfa.get(req.auth.userId);
+      if (existing?.enabled && req.auth.mfaVerified !== true) {
+        res.status(403).json({ success: false, error: "mfa_verification_required" });
+        return;
+      }
+      const { startEnrollment: startEnrollment2 } = await Promise.resolve().then(() => (init_mfa(), mfa_exports));
+      const r = await startEnrollment2(repos, config.profileFieldKey, req.auth.userId, req.auth.tenantId, req.auth.email);
+      res.json({ success: true, ...r });
+    } catch (err) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+  router.post("/auth/mfa/enroll/confirm", async (req, res) => {
+    try {
+      if (!req.auth) {
+        res.status(401).json({ success: false, error: "not_authenticated" });
+        return;
+      }
+      const prior = await repos.mfa.get(req.auth.userId);
+      if (prior?.enabled && req.auth.mfaVerified !== true) {
+        res.status(403).json({ success: false, error: "mfa_verification_required" });
+        return;
+      }
+      const { code } = req.body || {};
+      if (typeof code !== "string" || !code.trim()) {
+        res.status(400).json({ success: false, error: "code required" });
+        return;
+      }
+      const { confirmEnrollment: confirmEnrollment2 } = await Promise.resolve().then(() => (init_mfa(), mfa_exports));
+      const r = await confirmEnrollment2(repos, config.profileFieldKey, req.auth.userId, code);
+      if (!r) {
+        res.status(400).json({ success: false, error: "invalid_code" });
+        return;
+      }
+      const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+      const session = token ? await repos.sessions.getByTokenHash(hashToken(token)) : null;
+      if (session && !session.pendingMfa) {
+        session.mfaVerified = true;
+        if (repos.sessions.update) await repos.sessions.update(session);
+      }
+      res.json({ success: true, recoveryCodes: r.recoveryCodes });
+    } catch (err) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+  router.get("/auth/mfa/status", async (req, res) => {
+    if (!req.auth) {
+      res.status(401).json({ success: false, error: "not_authenticated" });
+      return;
+    }
+    const { mfaStatus: mfaStatus2 } = await Promise.resolve().then(() => (init_mfa(), mfa_exports));
+    const st = await mfaStatus2(repos, req.auth.userId);
+    res.json({ success: true, ...st, required: config.adminUserIds.includes(req.auth.userId) });
+  });
   router.get("/auth/me", (req, res) => {
     if (!req.auth) {
       res.status(401).json({ success: false, error: "not_authenticated" });
@@ -2454,7 +2892,7 @@ function createAuthRouter(repos, config) {
 }
 
 // src/lib/server/entitlement.ts
-var DAY_MS = 24 * 60 * 60 * 1e3;
+var DAY_MS2 = 24 * 60 * 60 * 1e3;
 function emptyEntitlement(tenantId) {
   return {
     tenantId,
@@ -2476,7 +2914,7 @@ function effectiveStatus(ent, now, graceDays) {
   if (ent.status === "cancelled") return "cancelled";
   if (ent.currentPeriodEnd && now.getTime() > ent.currentPeriodEnd.getTime()) {
     if (ent.cancelAtPeriodEnd) return "cancelled";
-    const graceEnd = ent.currentPeriodEnd.getTime() + graceDays * DAY_MS;
+    const graceEnd = ent.currentPeriodEnd.getTime() + graceDays * DAY_MS2;
     return now.getTime() > graceEnd ? "cancelled" : "past_due";
   }
   return ent.status;
@@ -2485,7 +2923,13 @@ function entitlementStatus(ent, config, now = /* @__PURE__ */ new Date()) {
   if (ent?.planId === "test_cohort" && (!config.betaCampaign || ent.providerSubscriptionRef !== `beta:${config.betaCampaign.id}` || now < new Date(config.betaCampaign.startsAt) || now >= new Date(config.betaCampaign.endsAt))) return "cancelled";
   return effectiveStatus(ent, now, config.pastDueGraceDays);
 }
+function freemiumBaselineApplies(ent, config, now = /* @__PURE__ */ new Date()) {
+  const status = entitlementStatus(ent, config, now);
+  return status === "none" || status === "cancelled" || status === "past_due";
+}
+var FREEMIUM_INCLUDED_ANALYSES = 3;
 async function applyBillingEvent(repos, evt, now = /* @__PURE__ */ new Date()) {
+  if (!evt.tenantId) return { applied: false, reason: "tenant_unbound", entitlement: emptyEntitlement("") };
   if (!await repos.tenants.getById(evt.tenantId)) return { applied: false, reason: "tenant_missing", entitlement: emptyEntitlement(evt.tenantId) };
   if (await repos.billingEvents.has(evt.eventId)) {
     const current2 = await repos.entitlements.get(evt.tenantId) || emptyEntitlement(evt.tenantId);
@@ -2505,7 +2949,7 @@ async function applyBillingEvent(repos, evt, now = /* @__PURE__ */ new Date()) {
     return { applied: false, reason: "stale", entitlement: current };
   }
   const next = { ...current, lastEventAt: evt.occurredAt, lastEventId: evt.eventId, updatedAt: now };
-  const defaultPeriodEnd = new Date(evt.occurredAt.getTime() + 31 * DAY_MS);
+  const defaultPeriodEnd = new Date(evt.occurredAt.getTime() + 31 * DAY_MS2);
   switch (evt.type) {
     case "subscription.activated":
       next.status = "active";
@@ -2518,6 +2962,9 @@ async function applyBillingEvent(repos, evt, now = /* @__PURE__ */ new Date()) {
       break;
     case "subscription.renewed":
       next.status = "active";
+      next.planId = evt.planId || next.planId;
+      next.providerName = evt.provider;
+      next.providerSubscriptionRef = evt.subscriptionRef || next.providerSubscriptionRef;
       next.currentPeriodEnd = evt.periodEnd || next.currentPeriodEnd || defaultPeriodEnd;
       next.cancelAtPeriodEnd = false;
       break;
@@ -2551,7 +2998,14 @@ async function applyBillingEvent(repos, evt, now = /* @__PURE__ */ new Date()) {
 async function authorizeAndConsume(repos, config, tenantId, action, now = /* @__PURE__ */ new Date()) {
   const ent = await repos.entitlements.get(tenantId);
   const status = entitlementStatus(ent, config, now);
-  if (status === "none") return { allowed: false, reason: "no_subscription", status };
+  if (freemiumBaselineApplies(ent, config, now)) {
+    if (action !== "analysis") return { allowed: false, reason: "no_subscription", status };
+    const usage = await repos.usage.get(tenantId, currentPeriodKey(now));
+    if (usage.analyses >= FREEMIUM_INCLUDED_ANALYSES) return { allowed: false, reason: "freemium_limit_reached", status };
+    const claim2 = await repos.usage.tryConsume(tenantId, currentPeriodKey(now), "analyses", FREEMIUM_INCLUDED_ANALYSES);
+    if (!claim2.allowed) return { allowed: false, reason: "no_subscription", status };
+    return { allowed: true, status, periodKey: currentPeriodKey(now) };
+  }
   if (status === "cancelled" || status === "past_due") {
     return { allowed: false, reason: "subscription_inactive", status };
   }
@@ -2571,7 +3025,7 @@ function currentPeriodKey(now = /* @__PURE__ */ new Date()) {
 }
 
 // src/lib/server/billing.ts
-import { createHmac, timingSafeEqual as timingSafeEqual2 } from "node:crypto";
+import { createHmac as createHmac2, timingSafeEqual as timingSafeEqual3 } from "node:crypto";
 import { Router as Router2, raw } from "express";
 var VALID_TYPES = /* @__PURE__ */ new Set([
   "subscription.activated",
@@ -2585,16 +3039,17 @@ var MockBillingProvider = class _MockBillingProvider {
   constructor(secret) {
     this.secret = secret;
     this.name = "mock";
+    this.signatureHeaderName = "x-billing-signature";
   }
   static sign(secret, rawBody) {
-    return "sha256=" + createHmac("sha256", secret).update(rawBody).digest("hex");
+    return "sha256=" + createHmac2("sha256", secret).update(rawBody).digest("hex");
   }
   verifyAndNormalize(rawBody, signatureHeader) {
     if (!signatureHeader) return null;
     const expected = _MockBillingProvider.sign(this.secret, rawBody);
     const a = Buffer.from(expected);
     const b = Buffer.from(signatureHeader);
-    if (a.length !== b.length || !timingSafeEqual2(a, b)) return null;
+    if (a.length !== b.length || !timingSafeEqual3(a, b)) return null;
     try {
       const p = JSON.parse(rawBody.toString("utf8"));
       if (typeof p.eventId !== "string" || !VALID_TYPES.has(p.type) || typeof p.tenantId !== "string") return null;
@@ -2613,6 +3068,144 @@ var MockBillingProvider = class _MockBillingProvider {
     }
   }
 };
+var PaystackBillingProvider = class _PaystackBillingProvider {
+  constructor(secret, planCode, expectedAmountCents, fetchImpl = fetch, internalPlanId) {
+    this.secret = secret;
+    this.planCode = planCode;
+    this.expectedAmountCents = expectedAmountCents;
+    this.fetchImpl = fetchImpl;
+    this.internalPlanId = internalPlanId;
+    this.name = "paystack";
+    this.signatureHeaderName = "x-paystack-signature";
+  }
+  static sign(secret, rawBody) {
+    return createHmac2("sha512", secret).update(rawBody).digest("hex");
+  }
+  verifyAndNormalize(rawBody, signatureHeader) {
+    if (!signatureHeader) return null;
+    const expected = _PaystackBillingProvider.sign(this.secret, rawBody);
+    const a = Buffer.from(expected);
+    const b = Buffer.from(signatureHeader);
+    if (a.length !== b.length || !timingSafeEqual3(a, b)) return null;
+    try {
+      const p = JSON.parse(rawBody.toString("utf8"));
+      const event = p.event;
+      const d = p.data || {};
+      const tenantId = d.metadata?.tenantId;
+      const ref = d.subscription_code || d.subscription?.subscription_code || d.reference;
+      if ((typeof tenantId !== "string" || !tenantId) && typeof ref !== "string") return null;
+      const plan = d.plan?.plan_code || d.plan_code || d.subscription?.plan?.plan_code;
+      if (event === "subscription.create") {
+        const createSeed = d.subscription_code ?? d.id ?? d.customer?.customer_code;
+        if (createSeed === void 0 || createSeed === null) return null;
+        return {
+          eventId: `${event}:${createSeed}`,
+          provider: this.name,
+          type: "subscription.ignored",
+          subscriptionRef: typeof ref === "string" ? ref : void 0,
+          customerEmail: typeof d.customer?.email === "string" ? d.customer.email : void 0,
+          customerCode: typeof d.customer?.customer_code === "string" ? d.customer.customer_code : void 0,
+          occurredAt: /* @__PURE__ */ new Date()
+        };
+      }
+      const typeMap = {
+        // Paystack's documented event names: subscription.not_renew is the
+        // cancellation notice (access runs to period end); subscription.disable
+        // is final deactivation.
+        "charge.success": "subscription.renewed",
+        "invoice.payment_failed": "subscription.payment_failed",
+        "subscription.not_renew": "subscription.cancellation_scheduled",
+        "subscription.disable": "subscription.cancelled"
+      };
+      const type = typeMap[event];
+      if (!type) return null;
+      if (event === "charge.success") {
+        if (plan && this.planCode && plan !== this.planCode) return null;
+        if (this.expectedAmountCents === void 0 || d.amount !== this.expectedAmountCents) return null;
+        if (d.currency !== "ZAR") return null;
+      }
+      const idSeed = d.id ?? d.subscription_code ?? d.reference ?? d.customer?.customer_code;
+      if (idSeed === void 0 || idSeed === null) return null;
+      return {
+        eventId: `${event}:${idSeed}`,
+        provider: this.name,
+        type,
+        tenantId: typeof tenantId === "string" && tenantId ? tenantId : void 0,
+        planId: plan && plan === this.planCode && this.internalPlanId ? this.internalPlanId : typeof plan === "string" ? plan : void 0,
+        subscriptionRef: typeof ref === "string" ? ref : void 0,
+        customerEmail: typeof d.customer?.email === "string" ? d.customer.email : void 0,
+        customerCode: typeof d.customer?.customer_code === "string" ? d.customer.customer_code : void 0,
+        periodEnd: d.next_payment_date ? new Date(d.next_payment_date) : void 0,
+        occurredAt: d.paid_at ? new Date(d.paid_at) : /* @__PURE__ */ new Date()
+      };
+    } catch {
+      return null;
+    }
+  }
+  /** Look up the customer's subscription code (GET /subscription?customer=).
+   *  charge.success in test mode carries no subscription_code, so this fills
+   *  the bound ref after activation; any failure returns null and the
+   *  customer-email binding still covers later lifecycle events. */
+  async fetchSubscriptionCode(customerCode) {
+    try {
+      const res = await this.fetchImpl(`https://api.paystack.co/subscription?customer=${encodeURIComponent(customerCode)}`, {
+        headers: { Authorization: `Bearer ${this.secret}` }
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok || !body?.status || !Array.isArray(body?.data)) return null;
+      const subs = body.data.filter((s) => typeof s?.subscription_code === "string");
+      const active = subs.find((s) => s.status === "active" || s.status === "non-renewing") || subs[0];
+      return active ? active.subscription_code : null;
+    } catch {
+      return null;
+    }
+  }
+  /** Start a hosted checkout for the configured plan. Called only from the
+   *  config-gated /billing/subscribe route; the tenant binding travels in
+   *  metadata so the webhook activates the right account. */
+  async initializeTransaction(email, tenantId, userId, callbackUrl) {
+    const res = await this.fetchImpl("https://api.paystack.co/transaction/initialize", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${this.secret}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email,
+        plan: this.planCode,
+        metadata: { tenantId, userId },
+        // Return the customer to the app after the hosted checkout; without
+        // this Paystack falls back to the dashboard-set URL or none.
+        ...callbackUrl ? { callback_url: callbackUrl } : {}
+      })
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body?.status || !body?.data?.authorization_url || !body?.data?.reference) {
+      throw new Error(`paystack initialize failed: HTTP ${res.status}`);
+    }
+    return { authorization_url: body.data.authorization_url, reference: body.data.reference };
+  }
+  /**
+   * Server-owned transaction status check (Paystack GET /transaction/verify).
+   * READ-ONLY: never mutates entitlement - only the signed webhook activates
+   * a plan. 'paid' requires an actual successful payment bound to THIS
+   * tenant/user with the expected amount, currency and plan; anything else
+   * (failed, abandoned, another customer's reference, forged return URL)
+   * is 'unpaid'. Field names follow Paystack's verify API docs.
+   */
+  async verifyTransaction(reference, tenantId, userId) {
+    const res = await this.fetchImpl(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
+      headers: { Authorization: `Bearer ${this.secret}` }
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body?.status || !body?.data) return { paid: false, reason: "not_found" };
+    const d = body.data;
+    if (d.status !== "success") return { paid: false, reason: "unpaid" };
+    if (d.metadata?.tenantId !== tenantId || d.metadata?.userId !== userId) return { paid: false, reason: "tenant_mismatch" };
+    if (this.expectedAmountCents !== void 0 && d.amount !== this.expectedAmountCents) return { paid: false, reason: "amount_mismatch" };
+    if (d.currency !== "ZAR") return { paid: false, reason: "currency_mismatch" };
+    const plan = d.plan || d.plan_object?.plan_code;
+    if (this.planCode && plan !== this.planCode) return { paid: false, reason: "plan_mismatch" };
+    return { paid: true, reason: "ok" };
+  }
+};
 function createWebhookRouter(providers, repos) {
   const router = Router2();
   router.post(
@@ -2624,13 +3217,35 @@ function createWebhookRouter(providers, repos) {
         res.status(404).json({ success: false, error: "unknown_provider" });
         return;
       }
-      const signature = req.headers["x-billing-signature"];
-      const evt = provider.verifyAndNormalize(
+      const signature = req.headers[provider.signatureHeaderName];
+      let evt = provider.verifyAndNormalize(
         req.body,
         Array.isArray(signature) ? signature[0] : signature
       );
       if (!evt) {
         res.status(401).json({ success: false, error: "invalid_signature_or_payload" });
+        return;
+      }
+      if (evt.type === "subscription.ignored") {
+        res.json({ success: true, applied: false, reason: "ignored_no_payment_proof" });
+        return;
+      }
+      if (!evt.tenantId && evt.subscriptionRef) {
+        try {
+          const bound = await repos.entitlements.getByProviderRef(provider.name, evt.subscriptionRef);
+          if (bound) evt = { ...evt, tenantId: bound.tenantId };
+        } catch {
+        }
+      }
+      if (!evt.tenantId && evt.customerEmail) {
+        try {
+          const u = await repos.users.getByEmail(evt.customerEmail.toLowerCase());
+          if (u) evt = { ...evt, tenantId: u.tenantId };
+        } catch {
+        }
+      }
+      if (!evt.tenantId) {
+        res.json({ success: true, applied: false, reason: "tenant_unbound" });
         return;
       }
       let result;
@@ -2644,9 +3259,83 @@ function createWebhookRouter(providers, repos) {
         res.status(503).json({ success: false, error: "billing_event_failed" });
         return;
       }
+      if (result.applied && evt.type === "subscription.renewed" && evt.customerCode && evt.subscriptionRef && !evt.subscriptionRef.startsWith("SUB_") && typeof provider.fetchSubscriptionCode === "function") {
+        try {
+          const subCode = await provider.fetchSubscriptionCode(evt.customerCode);
+          if (subCode && subCode !== evt.subscriptionRef) {
+            await repos.entitlements.put({ ...result.entitlement, providerSubscriptionRef: subCode });
+          }
+        } catch {
+        }
+      }
       res.json({ success: true, applied: result.applied, reason: result.reason });
     }
   );
+  return router;
+}
+function createBillingApiRouter(config, repos, fetchImpl) {
+  const router = Router2();
+  router.get("/verify", async (req, res) => {
+    try {
+      const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+      const session = token ? await repos.sessions.getByTokenHash(hashToken(token)) : null;
+      if (!session || session.pendingMfa || session.expiresAt.getTime() <= Date.now()) {
+        res.status(401).json({ success: false, error: "authentication_required" });
+        return;
+      }
+      const user = await repos.users.getById(session.userId);
+      if (!user) {
+        res.status(401).json({ success: false, error: "authentication_required" });
+        return;
+      }
+      if (!config.paystackSecretKey || !config.paystackPlanCode) {
+        res.status(503).json({ success: false, error: "payments_not_configured" });
+        return;
+      }
+      const reference = typeof req.query.reference === "string" ? req.query.reference : "";
+      if (!reference) {
+        res.status(400).json({ success: false, error: "reference_required" });
+        return;
+      }
+      const plan = config.plans.find((p) => p.id === "standard_monthly");
+      const provider = new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode, plan?.priceCentsZAR, fetchImpl);
+      const result = await provider.verifyTransaction(reference, user.tenantId, user.id);
+      res.json({ success: true, status: result.paid ? "paid" : "unpaid" });
+    } catch {
+      res.status(502).json({ success: false, error: "verification_unavailable" });
+    }
+  });
+  router.post("/subscribe", async (req, res) => {
+    try {
+      const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+      const session = token ? await repos.sessions.getByTokenHash(hashToken(token)) : null;
+      if (!session || session.pendingMfa || session.expiresAt.getTime() <= Date.now()) {
+        res.status(401).json({ success: false, error: "authentication_required" });
+        return;
+      }
+      const user = await repos.users.getById(session.userId);
+      if (!user) {
+        res.status(401).json({ success: false, error: "authentication_required" });
+        return;
+      }
+      if (!config.paystackSecretKey || !config.paystackPlanCode) {
+        res.status(503).json({ success: false, error: "payments_not_configured" });
+        return;
+      }
+      const existing = await repos.entitlements.get(user.tenantId);
+      const existingStatus = existing ? entitlementStatus(existing, config) : "none";
+      if (existingStatus === "active" || existingStatus === "past_due") {
+        res.status(409).json({ success: false, error: "already_subscribed" });
+        return;
+      }
+      const provider = new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode, void 0, fetchImpl);
+      const callbackUrl = config.publicOrigin ? `${config.publicOrigin}/?billing=return` : void 0;
+      const checkout = await provider.initializeTransaction(user.email, user.tenantId, user.id, callbackUrl);
+      res.json({ success: true, authorization_url: checkout.authorization_url, reference: checkout.reference });
+    } catch (err) {
+      res.status(502).json({ success: false, error: "payments_init_failed" });
+    }
+  });
   return router;
 }
 
@@ -2712,25 +3401,27 @@ function seedRequirementsForTender(input) {
 }
 
 // src/lib/server/foundation.ts
-import { randomBytes as randomBytes4, createHash as createHash3 } from "node:crypto";
+import { randomBytes as randomBytes6, createHash as createHash4 } from "node:crypto";
 var CONSUMED = /* @__PURE__ */ Symbol.for("tenderagent.consumed");
 function markConsumed(req, action, periodKey) {
   req[CONSUMED] = { ...req[CONSUMED], [action]: periodKey };
 }
 var GUARDED_ROUTES = [
   { method: "POST", path: "/api/analyze", action: "analysis" },
-  { method: "GET", path: "/api/scrape", action: "serpapi" },
-  { method: "POST", path: "/api/etenders/sync", action: "serpapi" },
   { method: "POST", path: "/api/parse-document", action: null }
   // account boundary only, no external cost
 ];
 function defaultBillingProviders(config) {
+  if (config.paystackSecretKey) {
+    const stdPlan = config.plans.find((p) => p.id === "standard_monthly");
+    return [new PaystackBillingProvider(config.paystackSecretKey, config.paystackPlanCode, stdPlan?.priceCentsZAR, fetch, stdPlan?.id)];
+  }
   if (config.mockBillingSecret) return [new MockBillingProvider(config.mockBillingSecret)];
   if (process.env.NODE_ENV === "production") {
     console.warn("[foundation] No billing webhook secret configured - mock billing provider DISABLED in production.");
     return [];
   }
-  const bootSecret = randomBytes4(24).toString("base64url");
+  const bootSecret = randomBytes6(24).toString("base64url");
   console.warn("[foundation] MOCK_BILLING_SECRET not set - generated a random per-boot secret for local testing (see server log, not committed).");
   return [new MockBillingProvider(bootSecret)];
 }
@@ -2798,7 +3489,10 @@ function createFoundation(options = {}) {
     const origin = req.headers.origin;
     if (origin) {
       try {
-        if (new URL(origin).host !== req.headers.host && origin !== config.publicOrigin) {
+        const originUrl = new URL(origin);
+        const publicOriginUrl = config.publicOrigin ? new URL(config.publicOrigin) : null;
+        const allowed = originUrl.host === req.headers.host || publicOriginUrl !== null && (origin === config.publicOrigin || originUrl.host === publicOriginUrl.host && originUrl.protocol === publicOriginUrl.protocol);
+        if (!allowed) {
           res.status(403).json({ success: false, error: "origin_forbidden" });
           return;
         }
@@ -2858,6 +3552,10 @@ function createFoundation(options = {}) {
       res.status(403).json({ success: false, error: "admin_required" });
       return;
     }
+    if (config.adminMfaEnforced && req.auth.mfaVerified !== true) {
+      res.status(403).json({ success: false, error: "mfa_verification_required" });
+      return;
+    }
     next();
   };
   const isAdmin = (req) => Boolean(req.auth) && config.adminUserIds.includes(req.auth.userId);
@@ -2906,7 +3604,7 @@ function createFoundation(options = {}) {
     }
     const now = /* @__PURE__ */ new Date();
     try {
-      const campaign2 = await repos.pilot.start({ id: `pilot-${randomBytes4(12).toString("hex")}`, startsAt: now.toISOString(), endsAt: new Date(+now + 7 * 864e5).toISOString(), createdBy: req.auth.userId });
+      const campaign2 = await repos.pilot.start({ id: `pilot-${randomBytes6(12).toString("hex")}`, startsAt: now.toISOString(), endsAt: new Date(+now + 7 * 864e5).toISOString(), createdBy: req.auth.userId });
       config.betaCampaign = { ...campaign2, managed: true, invites: [] };
       res.json({ success: true, campaign: campaign2 });
     } catch {
@@ -2944,8 +3642,8 @@ function createFoundation(options = {}) {
         res.status(409).json({ success: false, error: "pilot_not_started" });
         return;
       }
-      const code = randomBytes4(24).toString("base64url");
-      await repos.pilot.issue({ userId, tenantId, campaignId: campaign2.id, codeHash: createHash3("sha256").update(code).digest("hex"), issuedBy: req.auth.userId, issuedAt: (/* @__PURE__ */ new Date()).toISOString(), redeemedAt: null });
+      const code = randomBytes6(24).toString("base64url");
+      await repos.pilot.issue({ userId, tenantId, campaignId: campaign2.id, codeHash: createHash4("sha256").update(code).digest("hex"), issuedBy: req.auth.userId, issuedAt: (/* @__PURE__ */ new Date()).toISOString(), redeemedAt: null });
       res.json({ success: true, code, userId, tenantId, endsAt: campaign2.endsAt });
     } catch {
       await repos.pilot.failure(req.auth.userId, "issue_failed", /* @__PURE__ */ new Date()).catch(() => void 0);
@@ -3053,7 +3751,8 @@ function createFoundation(options = {}) {
     }
     const now = /* @__PURE__ */ new Date();
     const ent = await repos.entitlements.get(req.auth.tenantId);
-    const usage = await repos.usage.get(req.auth.tenantId, usagePeriodKey(ent, now));
+    const onFreemium = freemiumBaselineApplies(ent, config, now);
+    const usage = await repos.usage.get(req.auth.tenantId, onFreemium ? currentPeriodKey(now) : usagePeriodKey(ent, now));
     const plan = getPlan(ent?.planId, config.plans);
     res.json({
       success: true,
@@ -3063,12 +3762,15 @@ function createFoundation(options = {}) {
           endsAt: config.betaCampaign?.endsAt || null
         },
         accountDeletionAvailable: config.accountDeletionEnabled && Boolean(repos.accountDeletion),
+        // Whether card checkout is connected server-side, so the UI can label
+        // the Paystack option honestly before any click (no advertise-then-503).
+        paymentsAvailable: Boolean(config.paystackSecretKey && config.paystackPlanCode),
         tenantId: req.auth.tenantId,
         email: req.auth.email,
         entitlement: ent ? { ...ent, effectiveStatus: entitlementStatus(ent, config, now) } : { effectiveStatus: "none" },
+        freemium: onFreemium ? { includedAnalyses: FREEMIUM_INCLUDED_ANALYSES, resetsAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString() } : null,
         usage,
-        // Own plan's usage allowances only. No plan catalog or pricing here:
-        // the R250/60/30 figures are provisional config, not a public offer.
+        // Own plan's usage allowances only. No plan catalog or pricing here.
         allowances: plan ? { includedAnalyses: ent?.planId === "test_cohort" ? 20 : plan.includedAnalyses, includedSerpapiLookups: ent?.planId === "test_cohort" ? 0 : plan.includedSerpapiLookups } : null
       }
     });
@@ -3092,7 +3794,7 @@ function createFoundation(options = {}) {
         return;
       }
       try {
-        const ent = await repos.pilot.redeem(key, createHash3("sha256").update(code).digest("hex"), now);
+        const ent = await repos.pilot.redeem(key, createHash4("sha256").update(code).digest("hex"), now);
         if (entitlementStatus(ent, config, /* @__PURE__ */ new Date()) !== "active") {
           res.status(409).json({ success: false, error: "beta_access_unavailable" });
           return;
@@ -3103,7 +3805,7 @@ function createFoundation(options = {}) {
       }
       return;
     }
-    if (!c || !repos.beta || now < new Date(c.startsAt) || now >= new Date(c.endsAt) || typeof code !== "string" || code.length < 24 || code.length > 256 || !c.invites.some((i) => i.userId === key && i.codeHash === createHash3("sha256").update(code).digest("hex"))) {
+    if (!c || !repos.beta || now < new Date(c.startsAt) || now >= new Date(c.endsAt) || typeof code !== "string" || code.length < 24 || code.length > 256 || !c.invites.some((i) => i.userId === key && i.codeHash === createHash4("sha256").update(code).digest("hex"))) {
       res.status(400).json({ success: false, error: "invalid_or_expired_beta_code" });
       return;
     }
@@ -3152,7 +3854,7 @@ function createFoundation(options = {}) {
     }
     const now = /* @__PURE__ */ new Date();
     const app2 = {
-      id: randomBytes4(12).toString("hex"),
+      id: randomBytes6(12).toString("hex"),
       tenantId: req.auth.tenantId,
       tenderRef: tenderRef.trim(),
       title: title.trim(),
@@ -3199,7 +3901,7 @@ function createFoundation(options = {}) {
       return;
     }
     const requirement = {
-      id: `req-${randomBytes4(6).toString("hex")}`,
+      id: `req-${randomBytes6(6).toString("hex")}`,
       label: label.trim(),
       source: {
         type: sourceType === "tender_clause" ? "tender_clause" : "official_rule",
@@ -3275,11 +3977,19 @@ function createFoundation(options = {}) {
   });
   const router = Router3();
   router.use(authRouter);
+  router.use("/billing", createBillingApiRouter(config, repos, options.fetchImpl));
   router.use(accountRouter);
   router.use("/applications", applicationsRouter);
   const apiCacheHeaders = (req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
     next();
+  };
+  const restoreReconciliationMiddleware = (req, res, next) => {
+    if (!config.restoreReconciliationRequired) {
+      next();
+      return;
+    }
+    res.status(503).json({ success: false, error: "restore_reconciliation_pending" });
   };
   const guardMiddleware = async (req, res, next) => {
     if (!config.authRequired && (!req.auth || (await repos.entitlements.get(req.auth.tenantId))?.planId !== "test_cohort")) {
@@ -3319,10 +4029,11 @@ function createFoundation(options = {}) {
       res.status(500).json({ success: false, error: "entitlement_check_failed" });
     }
   };
-  return { config, repos, originCheckMiddleware, sessionMiddleware, tenantWorkMiddleware, apiCacheHeaders, guardMiddleware, serpApiAccess, cloudLlmAccess, releaseConsumption, requireAuth, requireAdmin, isAdmin, adminRouter, router, webhookRouter };
+  return { config, repos, originCheckMiddleware, sessionMiddleware, tenantWorkMiddleware, apiCacheHeaders, restoreReconciliationMiddleware, guardMiddleware, serpApiAccess, cloudLlmAccess, releaseConsumption, requireAuth, requireAdmin, isAdmin, adminRouter, router, webhookRouter };
 }
 
 // src/lib/server/repos/profilePinMigration.ts
+init_fieldCrypto();
 var PinMigrationError = class extends Error {
 };
 async function migrateProfilePins(pool, key) {
@@ -3382,6 +4093,9 @@ async function migrateProfilePins(pool, key) {
   }
 }
 
+// src/lib/server/repos/index.ts
+init_fieldCrypto();
+
 // src/lib/server/repos/mongo.ts
 import mongoose, { Schema } from "mongoose";
 var TenantSchema = new Schema({ _id: String, companyName: String, createdAt: Date }, { versionKey: false });
@@ -3398,7 +4112,19 @@ var SessionSchema = new Schema({
   tenantId: String,
   tokenHash: { type: String, unique: true, index: true },
   expiresAt: Date,
-  createdAt: Date
+  createdAt: Date,
+  mfaVerified: Boolean,
+  pendingMfa: Boolean
+}, { versionKey: false });
+var MfaSchema = new Schema({
+  _id: String,
+  tenantId: String,
+  secretEnc: String,
+  enabled: Boolean,
+  recoveryHashes: [String],
+  lastTotpCounter: { type: Number, default: -1 },
+  enrolledAt: Date,
+  updatedAt: Date
 }, { versionKey: false });
 var EntitlementSchema = new Schema({
   _id: String,
@@ -3443,6 +4169,7 @@ var models = () => ({
   Tenant: mongoose.models.FoundationTenant || mongoose.model("FoundationTenant", TenantSchema),
   User: mongoose.models.FoundationUser || mongoose.model("FoundationUser", UserSchema),
   Session: mongoose.models.FoundationSession || mongoose.model("FoundationSession", SessionSchema),
+  Mfa: mongoose.models.FoundationMfa || mongoose.model("FoundationMfa", MfaSchema),
   Entitlement: mongoose.models.FoundationEntitlement || mongoose.model("FoundationEntitlement", EntitlementSchema),
   BillingEvent: mongoose.models.FoundationBillingEvent || mongoose.model("FoundationBillingEvent", BillingEventSchema),
   Usage: mongoose.models.FoundationUsage || mongoose.model("FoundationUsage", UsageSchema),
@@ -3488,9 +4215,32 @@ function createMongoRepos() {
         return d ? withKey(d, "id", id) : null;
       }
     },
+    mfa: {
+      async get(userId) {
+        const d = await m.Mfa.findById(userId).lean();
+        return d ? withKey(d, "userId", userId) : null;
+      },
+      async put(rec) {
+        await m.Mfa.updateOne({ _id: rec.userId }, { $set: { ...rec } }, { upsert: true });
+      },
+      async delete(userId) {
+        await m.Mfa.deleteOne({ _id: userId });
+      },
+      async consumeRecoveryCode(userId, hash) {
+        const r = await m.Mfa.findOneAndUpdate({ _id: userId, recoveryHashes: hash }, { $pull: { recoveryHashes: hash } });
+        return r !== null;
+      },
+      async stampTotpCounter(userId, counter) {
+        const r = await m.Mfa.findOneAndUpdate({ _id: userId, $or: [{ lastTotpCounter: { $lt: counter } }, { lastTotpCounter: { $exists: false } }] }, { $set: { lastTotpCounter: counter } });
+        return r !== null;
+      }
+    },
     sessions: {
       async create(s) {
         await m.Session.create({ _id: s.id, ...s });
+      },
+      async update(s) {
+        await m.Session.updateOne({ _id: s.id }, { $set: { ...s } });
       },
       async getByTokenHash(h) {
         const d = await m.Session.findOne({ tokenHash: h }).lean();
@@ -3504,6 +4254,10 @@ function createMongoRepos() {
       async get(tenantId) {
         const d = await m.Entitlement.findById(tenantId).lean();
         return d ? withKey(d, "tenantId", tenantId) : null;
+      },
+      async getByProviderRef(provider, ref) {
+        const d = await m.Entitlement.findOne({ providerName: provider, providerSubscriptionRef: ref }).lean();
+        return d ? withKey(d, "tenantId", String(d._id)) : null;
       },
       async put(e) {
         await m.Entitlement.updateOne({ _id: e.tenantId }, { $set: { ...e } }, { upsert: true });
@@ -3640,7 +4394,7 @@ function createMongoRepos() {
 import { Pool } from "pg";
 
 // src/lib/server/repos/postgresPilot.ts
-import { randomBytes as randomBytes5 } from "node:crypto";
+import { randomBytes as randomBytes7 } from "node:crypto";
 function campaign(r) {
   return r ? { id: r.id, startsAt: new Date(r.starts_at).toISOString(), endsAt: new Date(r.ends_at).toISOString(), createdBy: r.created_by } : null;
 }
@@ -3662,7 +4416,7 @@ function createPostgresPilot(pool) {
       db.release();
     }
   };
-  const record = async (db, action, actorId, userId, now, eventId = randomBytes5(16).toString("hex")) => {
+  const record = async (db, action, actorId, userId, now, eventId = randomBytes7(16).toString("hex")) => {
     await db.query("INSERT INTO foundation_beta_changes (id,action,actor_id,user_id,at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (id) DO NOTHING", [eventId, action, actorId, userId, now]);
   };
   return {
@@ -3814,16 +4568,33 @@ CREATE TABLE IF NOT EXISTS foundation_applications (
   updated_at timestamptz NOT NULL,
   PRIMARY KEY (tenant_id, id)
 );
+
+CREATE TABLE IF NOT EXISTS foundation_mfa (
+  user_id text PRIMARY KEY,
+  tenant_id text NOT NULL,
+  secret_enc text NOT NULL,
+  enabled boolean NOT NULL DEFAULT false,
+  recovery_hashes jsonb NOT NULL DEFAULT '[]',
+  last_totp_counter bigint NOT NULL DEFAULT -1,
+  enrolled_at timestamptz,
+  updated_at timestamptz NOT NULL
+);
 `;
 async function ensurePostgresSchema(pool) {
   await pool.query(POSTGRES_SCHEMA);
+  await pool.query(`ALTER TABLE foundation_sessions ADD COLUMN IF NOT EXISTS mfa_verified boolean NOT NULL DEFAULT false`);
+  await pool.query(`ALTER TABLE foundation_sessions ADD COLUMN IF NOT EXISTS pending_mfa boolean NOT NULL DEFAULT false`);
+  await pool.query(`ALTER TABLE foundation_mfa ADD COLUMN IF NOT EXISTS last_totp_counter bigint NOT NULL DEFAULT -1`);
 }
 async function connectPostgres(uri, enableDeletionConstraints = false) {
   const ssl = process.env.PGSSL === "disable" ? false : { rejectUnauthorized: true };
   const pool = new Pool({ connectionString: uri, max: 5, ssl, connectionTimeoutMillis: 15e3 });
   try {
     await ensurePostgresSchema(pool);
-    if (enableDeletionConstraints) await ensureTenantForeignKeys(pool);
+    if (enableDeletionConstraints) {
+      await ensureTenantForeignKeys(pool);
+      await ensureDeletionLedgerTable(pool);
+    }
     return pool;
   } catch {
     try {
@@ -3834,7 +4605,7 @@ async function connectPostgres(uri, enableDeletionConstraints = false) {
   }
 }
 async function ensureTenantForeignKeys(pool) {
-  for (const table of ["users", "sessions", "entitlements", "billing_events", "usage_counters", "profiles", "applications"]) {
+  for (const table of ["users", "sessions", "entitlements", "billing_events", "usage_counters", "profiles", "applications", "mfa"]) {
     const name = `foundation_${table}_tenant_live`;
     await pool.query(`DO $$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '${name}' AND conrelid = 'foundation_${table}'::regclass) THEN
@@ -3843,6 +4614,12 @@ async function ensureTenantForeignKeys(pool) {
       END IF;
     END $$`);
   }
+}
+async function ensureDeletionLedgerTable(pool) {
+  await pool.query(`CREATE TABLE IF NOT EXISTS foundation_deletion_ledger (
+  tenant_id text PRIMARY KEY,
+  erased_at timestamptz NOT NULL
+)`);
 }
 async function erasePostgresTenant(pool, tenantId) {
   const client = await pool.connect();
@@ -3863,6 +4640,7 @@ async function erasePostgresTenant(pool, tenantId) {
       AND ((provider_name IS NOT NULL AND provider_name NOT IN ('mock','operator_comp')) OR (provider_name IS NULL AND provider_subscription_ref IS NOT NULL))
       UNION ALL SELECT 1 FROM foundation_billing_events WHERE tenant_id=$1 AND provider NOT IN ('mock','operator_comp')`, [tenantId]);
     if (external.rows.length) throw new AccountDeletionError("billing_resolution_required");
+    await client.query("INSERT INTO foundation_deletion_ledger (tenant_id, erased_at) VALUES ($1, now()) ON CONFLICT (tenant_id) DO NOTHING", [tenantId]);
     await client.query("DELETE FROM foundation_tenants WHERE id=$1", [tenantId]);
     committing = true;
     await client.query("COMMIT");
@@ -3920,6 +4698,12 @@ function createPostgresRepos(pool, tenantConstraintsReady = false) {
     pilot: typeof pool.connect === "function" ? createPostgresPilot(pool) : void 0,
     accountDeletion: tenantConstraintsReady && typeof pool.connect === "function" ? {
       erase: (tenantId) => erasePostgresTenant(pool, tenantId)
+    } : void 0,
+    deletionLedger: tenantConstraintsReady ? {
+      async list() {
+        const r = await pool.query("SELECT tenant_id, erased_at FROM foundation_deletion_ledger ORDER BY erased_at");
+        return r.rows.map((row) => ({ tenantId: row.tenant_id, erasedAt: new Date(row.erased_at) }));
+      }
     } : void 0,
     beta: {
       async redeem(e) {
@@ -3982,11 +4766,62 @@ function createPostgresRepos(pool, tenantConstraintsReady = false) {
         return r ? { id: r.id, tenantId: r.tenant_id, email: r.email, passwordHash: r.password_hash, createdAt: asDate(r.created_at) } : null;
       }
     },
+    mfa: {
+      async get(userId) {
+        const { rows } = await pool.query("SELECT * FROM foundation_mfa WHERE user_id = $1", [userId]);
+        const r = rows[0];
+        return r ? {
+          userId: r.user_id,
+          tenantId: r.tenant_id,
+          secretEnc: r.secret_enc,
+          enabled: r.enabled,
+          recoveryHashes: Array.isArray(r.recovery_hashes) ? r.recovery_hashes : [],
+          lastTotpCounter: Number(r.last_totp_counter ?? -1),
+          enrolledAt: r.enrolled_at ? asDate(r.enrolled_at) : null,
+          updatedAt: asDate(r.updated_at)
+        } : null;
+      },
+      async put(m) {
+        await pool.query(
+          `INSERT INTO foundation_mfa (user_id, tenant_id, secret_enc, enabled, recovery_hashes, enrolled_at, updated_at, last_totp_counter)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (user_id) DO UPDATE SET secret_enc=$3, enabled=$4, recovery_hashes=$5, enrolled_at=$6, updated_at=$7, last_totp_counter=$8`,
+          [m.userId, m.tenantId, m.secretEnc, m.enabled, JSON.stringify(m.recoveryHashes), m.enrolledAt, m.updatedAt, m.lastTotpCounter]
+        );
+      },
+      async delete(userId) {
+        await pool.query("DELETE FROM foundation_mfa WHERE user_id = $1", [userId]);
+      },
+      async consumeRecoveryCode(userId, hash) {
+        const { rows } = await pool.query(
+          `UPDATE foundation_mfa
+             SET recovery_hashes = COALESCE((SELECT jsonb_agg(x) FROM jsonb_array_elements_text(recovery_hashes) AS x WHERE x <> $2), '[]'::jsonb),
+                 updated_at = now()
+           WHERE user_id = $1 AND recovery_hashes ? $2
+           RETURNING user_id`,
+          [userId, hash]
+        );
+        return rows.length === 1;
+      },
+      async stampTotpCounter(userId, counter) {
+        const { rows } = await pool.query(
+          "UPDATE foundation_mfa SET last_totp_counter = $2, updated_at = now() WHERE user_id = $1 AND last_totp_counter < $2 RETURNING user_id",
+          [userId, counter]
+        );
+        return rows.length === 1;
+      }
+    },
     sessions: {
       async create(s) {
         await pool.query(
-          "INSERT INTO foundation_sessions (id, user_id, tenant_id, token_hash, expires_at, created_at) VALUES ($1, $2, $3, $4, $5, $6)",
-          [s.id, s.userId, s.tenantId, s.tokenHash, s.expiresAt, s.createdAt]
+          "INSERT INTO foundation_sessions (id, user_id, tenant_id, token_hash, expires_at, created_at, mfa_verified, pending_mfa) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+          [s.id, s.userId, s.tenantId, s.tokenHash, s.expiresAt, s.createdAt, Boolean(s.mfaVerified), Boolean(s.pendingMfa)]
+        );
+      },
+      async update(s) {
+        await pool.query(
+          "UPDATE foundation_sessions SET mfa_verified=$2, pending_mfa=$3, expires_at=$4 WHERE id=$1",
+          [s.id, Boolean(s.mfaVerified), Boolean(s.pendingMfa), s.expiresAt]
         );
       },
       async getByTokenHash(tokenHash) {
@@ -3998,16 +4833,40 @@ function createPostgresRepos(pool, tenantConstraintsReady = false) {
           tenantId: r.tenant_id,
           tokenHash: r.token_hash,
           expiresAt: asDate(r.expires_at),
-          createdAt: asDate(r.created_at)
+          createdAt: asDate(r.created_at),
+          mfaVerified: Boolean(r.mfa_verified),
+          pendingMfa: Boolean(r.pending_mfa)
         } : null;
       },
       async delete(id) {
         await pool.query("DELETE FROM foundation_sessions WHERE id = $1", [id]);
+      },
+      async pruneExpired(now) {
+        const r = await pool.query("DELETE FROM foundation_sessions WHERE expires_at < $1", [now]);
+        return r.rowCount ?? 0;
       }
     },
     entitlements: {
       async get(tenantId) {
         const { rows } = await pool.query("SELECT * FROM foundation_entitlements WHERE tenant_id = $1", [tenantId]);
+        const r = rows[0];
+        if (!r) return null;
+        return {
+          tenantId: r.tenant_id,
+          planId: r.plan_id,
+          status: r.status,
+          currentPeriodEnd: asDateOrNull(r.current_period_end),
+          cancelAtPeriodEnd: Boolean(r.cancel_at_period_end),
+          providerName: r.provider_name,
+          providerSubscriptionRef: r.provider_subscription_ref,
+          refundedAt: asDateOrNull(r.refunded_at),
+          lastEventAt: asDateOrNull(r.last_event_at),
+          lastEventId: r.last_event_id ?? null,
+          updatedAt: asDate(r.updated_at)
+        };
+      },
+      async getByProviderRef(provider, ref) {
+        const { rows } = await pool.query("SELECT * FROM foundation_entitlements WHERE provider_name = $1 AND provider_subscription_ref = $2", [provider, ref]);
         const r = rows[0];
         if (!r) return null;
         return {
@@ -4293,8 +5152,15 @@ var foundation = createFoundation({
 });
 var directBetaActive = await activateApprovedBetaAccounts(foundation.repos, foundation.config);
 if (foundation.config.betaCampaign?.directAccounts?.length) console.log(`[beta] ${directBetaActive} approved account(s) confirmed active.`);
+if (foundation.repos.sessions.pruneExpired) {
+  const pruneExpiredSessions = () => foundation.repos.sessions.pruneExpired(/* @__PURE__ */ new Date()).then((removed) => {
+    if (removed) console.log(`[foundation] Removed ${removed} expired session row(s).`);
+  }).catch(() => console.error("[foundation] Expired-session housekeeping failed; will retry on schedule."));
+  void pruneExpiredSessions();
+  setInterval(pruneExpiredSessions, 6 * 60 * 60 * 1e3).unref();
+}
 var __filename = fileURLToPath(import.meta.url);
-var __dirname = path.dirname(__filename);
+var __dirname = path2.dirname(__filename);
 var app = express();
 var PORT = Number(process.env.PORT) || 3001;
 app.set("trust proxy", foundation.config.trustProxy);
@@ -4327,6 +5193,13 @@ app.use((_req, res, next) => {
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   next();
 });
+app.use((req, res, next) => {
+  if (req.path === "/api/health") {
+    next();
+    return;
+  }
+  foundation.restoreReconciliationMiddleware(req, res, next);
+});
 app.use("/api/billing/webhook", foundation.webhookRouter);
 app.use(express.json({ limit: "50mb" }));
 app.use(foundation.originCheckMiddleware);
@@ -4338,9 +5211,6 @@ app.use("/api", foundation.router);
 app.use("/api/admin", foundation.adminRouter);
 app.use(express.urlencoded({ limit: "50mb", extended: true }));
 var userSmeProfile = {};
-SAMPLE_TENDERS.forEach((t) => {
-  inMemoryTenderStore.set(t.referenceNumber, t);
-});
 var PLATFORM_MODELS = [
   {
     id: "gemini-2.5-flash",
@@ -4521,8 +5391,8 @@ app.get("/api/health", (req, res) => {
     authRequired: foundation.config.authRequired,
     profileFieldEncryption: fieldEncryptionEnabled(foundation.config.profileFieldKey) ? "on" : "off",
     store: foundation.config.store,
-    privacyNote: DOCUMENT_REDACTION_NOTICE,
-    sampleTendersLoaded: SAMPLE_TENDERS.length
+    restoreReconciliation: foundation.config.restoreReconciliationRequired ? "required" : "off",
+    privacyNote: DOCUMENT_REDACTION_NOTICE
   });
 });
 app.post("/api/parse-document", heavyOpLimiter, async (req, res) => {
@@ -4538,8 +5408,23 @@ app.post("/api/parse-document", heavyOpLimiter, async (req, res) => {
     }
     if (base64Data) {
       const buffer = Buffer.from(base64Data, "base64");
-      const result = await extractTextFromPdf(buffer);
-      res.json(result);
+      const doc = await readDocumentText(buffer);
+      if (doc.ok) {
+        res.json({
+          ...doc.parsed || { success: true, text: doc.text, pageCount: doc.pageCount || 1 },
+          kind: doc.kind,
+          ...doc.ocr ? { ocr: doc.ocr } : {}
+        });
+      } else {
+        const why = {
+          unsupported: `This file type is not read here (${doc.detail || "unknown"}). Use a PDF or a Word .docx file.`,
+          no_text: "No readable text was found, even after trying OCR.",
+          ocr_busy: "Another scanned document is being read. Try again in a minute.",
+          ocr_unavailable: "This is a scanned PDF and OCR is not available on this server.",
+          bad_file: "The file could not be read."
+        };
+        res.json({ success: false, text: "", pageCount: 0, error: why[doc.failure || "bad_file"] });
+      }
       return;
     }
     if (rawText && typeof rawText === "string") {
@@ -4567,19 +5452,9 @@ app.post("/api/parse-document", heavyOpLimiter, async (req, res) => {
     res.status(500).json({ success: false, error: err.message || "Failed to parse document" });
   }
 });
-app.get("/api/scrape", async (req, res) => {
-  try {
-    const query = typeof req.query.q === "string" ? req.query.q : void 0;
-    const province = typeof req.query.province === "string" ? req.query.province : void 0;
-    const allowSerpApi = await foundation.serpApiAccess(req);
-    const result = await fetchSouthAfricanTenders(query, province, { allowSerpApi });
-    if (!result.serpApiConsumed) await foundation.releaseConsumption(req, "serpapi");
-    res.json(result);
-  } catch (error) {
-    res.status(500).json({ success: false, error: error.message });
-  }
-});
-registerTenderFeedRoutes(app, { foundation, store: inMemoryTenderStore });
+var feedStatus = createFeedStatus();
+var refreshFeed = () => refreshOcdsFeed(inMemoryTenderStore, feedStatus, { days: 60 });
+registerTenderFeedRoutes(app, { foundation, store: inMemoryTenderStore, status: feedStatus, refresh: refreshFeed });
 app.get("/api/models", (req, res) => {
   res.json({
     success: true,
@@ -4852,11 +5727,17 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = [path.resolve(__dirname, "dist"), path.resolve(__dirname, "..", "dist"), path.resolve(process.cwd(), "dist")].find((d) => fs.existsSync(path.join(d, "index.html"))) || path.resolve(__dirname, "dist");
+    const distDir = [path2.resolve(__dirname, "dist"), path2.resolve(__dirname, "..", "dist"), path2.resolve(process.cwd(), "dist")].find((d) => fs2.existsSync(path2.join(d, "index.html"))) || path2.resolve(__dirname, "dist");
     app.use(express.static(distDir));
     app.get("*", (req, res) => {
-      res.sendFile(path.resolve(distDir, "index.html"));
+      res.sendFile(path2.resolve(distDir, "index.html"));
     });
+  }
+  if (process.env.OCDS_SYNC !== "off") {
+    void refreshFeed();
+    setInterval(() => {
+      void refreshFeed();
+    }, 60 * 60 * 1e3).unref();
   }
   app.listen(PORT, "0.0.0.0", () => {
     console.log(`[TenderAgent Server] Listening on http://0.0.0.0:${PORT}`);
