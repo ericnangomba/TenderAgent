@@ -2,14 +2,17 @@ import React, { useState, useEffect } from 'react';
 import { Search, Globe, ExternalLink, Calendar, MapPin, Building, Tag, CheckCircle2, RefreshCw, ArrowRight, ShieldCheck, Clock, Flame } from 'lucide-react';
 import { IDiscoveredLead, ITender } from '../lib/types/tender';
 import { fetchSouthAfricanTenders, getCuratedLeads } from '../lib/services/serpDiscovery';
+import { MorningShortlist } from './MorningShortlist';
 
 interface TenderDiscoveryProps {
   onSelectTenderForAnalysis: (tender: Partial<ITender>) => void;
+  signedIn?: boolean;
   isDarkMode?: boolean;
 }
 
 export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
   onSelectTenderForAnalysis,
+  signedIn = false,
   isDarkMode = false
 }) => {
   const [query, setQuery] = useState('');
@@ -143,6 +146,12 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
+
+      <MorningShortlist
+        signedIn={signedIn}
+        onSelectTenderForAnalysis={onSelectTenderForAnalysis}
+        isDarkMode={isDarkMode}
+      />
 
       {/* Header & Controls */}
       <div className={`${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-sm'} border rounded-xl p-4 sm:p-6`}>

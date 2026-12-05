@@ -1,0 +1,137 @@
+import React, { useEffect, useState } from 'react';
+import { Sunrise, ArrowRight, CheckCircle2, AlertTriangle, XCircle, Clock } from 'lucide-react';
+import type { ITender } from '../lib/types/tender';
+
+interface ShortlistItem {
+  title: string;
+  referenceNumber: string;
+  issuingDepartment: string;
+  province: string;
+  category: string;
+  closingDate: string | null;
+  daysToClose: number;
+  estimatedBudget: string;
+  verdict: 'ready' | 'close' | 'gaps';
+  score: number;
+  metCount: number;
+  gapCount: number;
+  gaps: string[];
+  met: string[];
+}
+
+interface MorningShortlistProps {
+  signedIn: boolean;
+  onSelectTenderForAnalysis: (tender: Partial<ITender>) => void;
+  isDarkMode?: boolean;
+}
+
+const VERDICT_STYLE: Record<ShortlistItem['verdict'], { label: string; classes: string; Icon: any }> = {
+  ready: { label: 'Ready', classes: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800', Icon: CheckCircle2 },
+  close: { label: 'Close', classes: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800', Icon: AlertTriangle },
+  gaps: { label: 'Gaps', classes: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800', Icon: XCircle }
+};
+
+export const MorningShortlist: React.FC<MorningShortlistProps> = ({ signedIn, onSelectTenderForAnalysis, isDarkMode = false }) => {
+  const [items, setItems] = useState<ShortlistItem[]>([]);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    if (!signedIn) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/shortlist');
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (!cancelled && data?.success && Array.isArray(data.items)) setItems(data.items);
+      } catch {
+        // Shortlist is additive: a failed fetch hides the panel, never breaks the feed.
+      } finally {
+        if (!cancelled) setLoaded(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [signedIn]);
+
+  if (!signedIn) return null;
+  if (!loaded || items.length === 0) return null;
+
+  const top = items.slice(0, 5);
+
+  return (
+    <div className={`${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200 shadow-sm'} border rounded-xl p-4 sm:p-6`}>
+      <div className="flex items-center gap-2 mb-1 flex-wrap">
+        <Sunrise className="w-5 h-5 text-amber-500" />
+        <h3 className={`text-sm sm:text-base font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
+          Morning Shortlist
+        </h3>
+        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 font-semibold dark:bg-slate-800 dark:text-amber-300 dark:border-slate-700">
+          Ranked against your company profile
+        </span>
+      </div>
+      <p className={`text-xs mb-4 ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+        Fresh from the latest tender sync: what your company can bid on today, and what each tender still needs.
+      </p>
+
+      <div className="space-y-3">
+        {top.map(item => {
+          const { label, classes, Icon } = VERDICT_STYLE[item.verdict];
+          return (
+            <div key={item.referenceNumber || item.title} className={`border rounded-lg p-3 ${isDarkMode ? 'border-slate-800 bg-slate-950/40' : 'border-slate-200 bg-slate-50/60'}`}>
+              <div className="flex items-start justify-between gap-2 flex-wrap">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap mb-1">
+                    <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded border ${classes}`}>
+                      <Icon className="w-3 h-3" />
+                      {label}
+                    </span>
+                    <span className={`inline-flex items-center gap-1 text-[10px] font-mono ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                      <Clock className="w-3 h-3" />
+                      {item.daysToClose === 0 ? 'Closes today' : `Closes in ${item.daysToClose} day${item.daysToClose === 1 ? '' : 's'}`}
+                    </span>
+                  </div>
+                  <p className={`text-xs font-semibold leading-snug ${isDarkMode ? 'text-slate-100' : 'text-slate-800'}`}>
+                    {item.title}
+                  </p>
+                  <p className={`text-[11px] ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                    {item.issuingDepartment}{item.province ? ` • ${item.province}` : ''}{item.estimatedBudget ? ` • ${item.estimatedBudget}` : ''}
+                  </p>
+                </div>
+                <button
+                  onClick={() => onSelectTenderForAnalysis({
+                    title: item.title,
+                    referenceNumber: item.referenceNumber,
+                    issuingDepartment: item.issuingDepartment,
+                    closingDate: item.closingDate || undefined,
+                    category: item.category as any,
+                    province: item.province
+                  })}
+                  className="flex items-center gap-1 px-3 py-1.5 min-h-[40px] text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-md transition-colors shadow-2xs shrink-0"
+                >
+                  <span>Analyze</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {(item.gaps.length > 0 || item.met.length > 0) && (
+                <ul className={`mt-2 space-y-0.5 text-[11px] leading-snug ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                  {item.gaps.map((g, i) => (
+                    <li key={`g${i}`} className="flex items-start gap-1.5">
+                      <XCircle className="w-3 h-3 mt-0.5 shrink-0 text-rose-500" />
+                      <span>{g}</span>
+                    </li>
+                  ))}
+                  {item.met.slice(0, 2).map((m, i) => (
+                    <li key={`m${i}`} className="flex items-start gap-1.5">
+                      <CheckCircle2 className="w-3 h-3 mt-0.5 shrink-0 text-emerald-500" />
+                      <span>{m}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
