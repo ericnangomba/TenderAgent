@@ -32,6 +32,8 @@ export interface ITender {
   extractedComplianceChecklist: IComplianceChecklist;
   evaluationCriteria: IEvaluationCriteria;
   rawTextExcerpt?: string;
+  /** Verbatim passage (and page, when known) behind each reported requirement. */
+  sourceClauses?: import('../utils/sourceClauses').SourceClauseMap;
   scrapedSource?: string;
   createdAt: string | Date;
 }
