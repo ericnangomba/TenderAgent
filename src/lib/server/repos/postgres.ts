@@ -529,6 +529,10 @@ export function createPostgresRepos(pool: PoolLike, tenantConstraintsReady = fal
       async delete(tenantId: string) {
         await pool.query('DELETE FROM foundation_profiles WHERE tenant_id = $1', [tenantId]);
       },
+      async listMorningEmailOptIns() {
+        const { rows } = await pool.query(`SELECT * FROM foundation_profiles WHERE profile->'morningEmail'->>'optedIn' = 'true'`);
+        return rows.map((r: any) => ({ tenantId: r.tenant_id, profile: typeof r.profile === 'string' ? JSON.parse(r.profile) : r.profile, updatedAt: asDate(r.updated_at) }));
+      },
     },
     applications: {
       async create(a: BidApplication) {

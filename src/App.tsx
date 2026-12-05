@@ -9,6 +9,7 @@ import { ProfileVault } from './components/ProfileVault';
 import { SbdFormsGuide } from './components/SbdFormsGuide';
 import { SentryTraceViewer } from './components/SentryTraceViewer';
 import { Settings } from './components/Settings';
+import { MorningEmailCard } from './components/MorningEmailCard';
 import { Account } from './components/Account';
 import { AuthState } from './components/AuthCard';
 import { Landing } from './components/Landing';
@@ -434,6 +435,7 @@ export default function App() {
               onAccessChange={setAccess}
             />
           )}
+          {safeTab === 'account' && !operationsMode && auth && <MorningEmailCard isDarkMode={isDarkMode} />}
                   </ViewErrorBoundary>
           </main>
 

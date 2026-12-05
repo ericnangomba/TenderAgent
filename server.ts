@@ -12,6 +12,8 @@ import { extractTextFromPdf, isRawPdfString, parseRawPdfString } from './src/lib
 import { detectLocalModels } from './src/lib/services/localModelDetector';
 import { registerTenderFeedRoutes } from './src/lib/server/tenderFeed';
 import { readDocumentText } from './src/lib/server/documentText';
+import { registerMorningEmailRoutes, runMorningDigest, scheduleMorningDigest, stripClientMorningEmail } from './src/lib/server/morningEmail';
+import { createEmailSender, LogEmailSender, type EmailSender } from './src/lib/server/email/sender';
 import { registerGeneratedDatasetRoute } from './src/lib/server/generatedDatasets';
 import { registerSimulatedTrainingRoute } from './src/lib/server/simulatedTraining';
 import { eraseTenantEphemeral } from './src/lib/server/ephemeralErasure';
@@ -394,6 +396,29 @@ const feedStatus = createFeedStatus();
 const refreshFeed = () => refreshOcdsFeed(inMemoryTenderStore, feedStatus, { days: 60 });
 registerTenderFeedRoutes(app, { foundation, store: inMemoryTenderStore, status: feedStatus, refresh: refreshFeed });
 
+// Morning shortlist email. Off unless a live provider is configured AND
+// MORNING_EMAIL_ENABLED=true. MORNING_EMAIL_ALLOWLIST (comma list) limits who
+// can receive mail, for test sends. Any config problem falls back to the log
+// sender, which sends nothing.
+let morningSender: EmailSender = new LogEmailSender();
+try {
+  morningSender = createEmailSender({ provider: process.env.EMAIL_PROVIDER, apiKey: process.env.RESEND_API_KEY, from: process.env.EMAIL_FROM });
+} catch (err: any) {
+  console.error(`[morning-email] ${err.message} Using the log sender (nothing is sent).`);
+}
+const morningDeps = {
+  foundation, store: inMemoryTenderStore, status: feedStatus, sender: morningSender,
+  appUrl: (foundation.config.publicOrigin || '').replace(/\/$/, ''),
+  deliveryEnabled: !(morningSender instanceof LogEmailSender) && process.env.MORNING_EMAIL_ENABLED === 'true' && !!foundation.config.publicOrigin,
+  allowlist: (process.env.MORNING_EMAIL_ALLOWLIST || '').split(',').map(a => a.trim()).filter(Boolean),
+};
+if (!morningDeps.allowlist.length) delete (morningDeps as any).allowlist;
+registerMorningEmailRoutes(app, morningDeps);
+if (morningDeps.deliveryEnabled) {
+  scheduleMorningDigest(() => runMorningDigest(morningDeps).then(r => console.log('[morning-email] run', JSON.stringify(r))));
+  console.log(`[morning-email] scheduled for 06:00 SAST${morningDeps.allowlist ? ' (test mode: allowlist only)' : ''}.`);
+}
+
 // Models Registry & Switcher
 app.get('/api/models', (req: Request, res: Response) => {
   res.json({
@@ -491,7 +516,7 @@ app.post('/api/profile', foundation.requireAuth, async (req: Request, res: Respo
   try {
     const existing = await foundation.repos.profiles.get(req.auth!.tenantId);
     const key = foundation.config.profileFieldKey;
-    const saved = prepareProfileSave(key, existing?.profile || {}, req.body || {});
+    const saved = prepareProfileSave(key, existing?.profile || {}, stripClientMorningEmail(req.body || {}));
     await foundation.repos.profiles.put({ tenantId: req.auth!.tenantId, profile: saved, updatedAt: new Date() });
     res.json({ success: true, profile: profileForClient(key, saved) });
   } catch (error: any) {

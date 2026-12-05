@@ -7,6 +7,8 @@ import { loadConfig, type FoundationConfig } from '../src/lib/server/config';
 import { createMemoryRepos } from '../src/lib/server/repos/memory';
 import { MockBillingProvider } from '../src/lib/server/billing';
 import { registerTenderFeedRoutes } from '../src/lib/server/tenderFeed';
+import { registerMorningEmailRoutes, stripClientMorningEmail } from '../src/lib/server/morningEmail';
+import { LogEmailSender } from '../src/lib/server/email/sender';
 import { SAMPLE_TENDERS } from './fixtures/sampleTenders';
 import { encryptProfileFields, decryptProfileFields, profileForClient, prepareProfileSave } from '../src/lib/server/fieldCrypto';
 
@@ -22,6 +24,8 @@ export interface TestApp {
   server: Server;
   baseUrl: string;
   tenderStore: Map<string, any>;
+  mailSender: LogEmailSender;
+  morningDeps: any;
 }
 
 export async function startTestApp(configOverrides: Partial<FoundationConfig> = {}, eraseEphemeral?: (tenantId: string) => void, requestLeaseMs?: number, fetchImpl?: typeof fetch, providers?: import('../src/lib/server/billing').BillingProvider[]): Promise<TestApp> {
@@ -62,7 +66,7 @@ app.use('/api', foundation.apiCacheHeaders);
     try {
     const existing = await foundation.repos.profiles.get((req as any).auth.tenantId);
     const key = foundation.config.profileFieldKey;
-    const saved = prepareProfileSave(key, existing?.profile || {}, req.body || {});
+    const saved = prepareProfileSave(key, existing?.profile || {}, stripClientMorningEmail(req.body || {}));
     await foundation.repos.profiles.put({ tenantId: (req as any).auth.tenantId, profile: saved, updatedAt: new Date() });
     res.json({ success: true, profile: profileForClient(key, saved) });
     } catch (error: any) { res.status(400).json({ success: false, error: error.message }); }
@@ -76,12 +80,16 @@ app.use('/api', foundation.apiCacheHeaders);
   const tenderStore = new Map<string, any>();
   SAMPLE_TENDERS.forEach((t: any) => tenderStore.set(t.referenceNumber, t));
   registerTenderFeedRoutes(app, { foundation, store: tenderStore });
+  const mailSender = new LogEmailSender();
+  const feedStatus = { source: 'test', lastAttemptAt: null, lastSyncedAt: new Date().toISOString(), lastError: null, warning: null, openCount: 0 };
+  const morningDeps = { foundation, store: tenderStore, status: feedStatus, sender: mailSender, appUrl: 'https://app.test', deliveryEnabled: true };
+  registerMorningEmailRoutes(app, morningDeps);
 
   const server = await new Promise<Server>((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
   const { port } = server.address() as AddressInfo;
-  return { app, foundation, server, baseUrl: `http://127.0.0.1:${port}`, tenderStore };
+  return { app, foundation, server, baseUrl: `http://127.0.0.1:${port}`, tenderStore, mailSender, morningDeps };
 }
 
 export function stopTestApp(t: TestApp): Promise<void> {

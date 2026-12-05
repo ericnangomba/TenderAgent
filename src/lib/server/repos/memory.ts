@@ -187,6 +187,7 @@ export function createMemoryRepos(): FoundationRepos {
       async get(tenantId) { const p = profiles.get(tenantId); return p ? clone(p) : null; },
       async put(p) { profiles.set(p.tenantId, clone(p)); },
       async delete(tenantId) { profiles.delete(tenantId); },
+      async listMorningEmailOptIns() { return [...profiles.values()].filter((p) => (p.profile as any)?.morningEmail?.optedIn === true).map(clone); },
     },
     applications: {
       async create(a) { applications.set(`${a.tenantId}:${a.id}`, clone(a)); },
