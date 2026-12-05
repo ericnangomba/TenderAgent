@@ -16,6 +16,8 @@ interface RfpAnalyzerProps {
   /** Operator flag: the model-switcher bar is platform tooling, not customer UI. */
   isAdmin?: boolean;
   initialSelectedTender?: ITender | null;
+  /** Plain status of the portal document pull (fetching, loaded, missing or failed). */
+  notice?: { tone: 'info' | 'warn' | 'ok'; text: string } | null;
   isDarkMode?: boolean;
 }
 
@@ -26,6 +28,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
   onSwitchToCalculator,
   isAdmin = false,
   initialSelectedTender,
+  notice,
   isDarkMode = false
 }) => {
   const [analysisError, setAnalysisError] = useState('');
@@ -34,7 +37,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
   const [isUploading, setIsUploading] = useState<boolean>(false);
   const [traceLogs, setTraceLogs] = useState<string[]>([]);
   const [spans, setSpans] = useState<ISentrySpanRecord[]>([]);
-  const [extractedData, setExtractedData] = useState<any | null>(initialSelectedTender || null);
+  const [extractedData, setExtractedData] = useState<any | null>(null); // never pre-filled: a checklist only appears after a real check of the text
   // The engine the SERVER says actually ran this analysis (usedModel from
   // /api/analyze): shown verbatim so the UI never claims a mode the server
   // did not report (rule engine, local runner or cloud failover).
@@ -535,6 +538,11 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
               </div>
             </div>
 
+            {notice && (
+              <p role="status" data-testid="portal-doc-notice" className={`mb-3 rounded-lg border p-3 text-sm ${notice.tone === 'ok' ? 'border-emerald-400 bg-emerald-50 text-emerald-900' : notice.tone === 'warn' ? 'border-amber-400 bg-amber-50 text-amber-900' : 'border-slate-300 bg-slate-50 text-slate-700'}`}>
+                {notice.text}
+              </p>
+            )}
             {analysisError && <p role="alert" className="mb-3 rounded-lg border border-amber-400 bg-amber-50 p-3 text-sm text-amber-900">{analysisError}</p>}
             {/* Primary Action Button */}
             <button

@@ -22,6 +22,8 @@ import { createFeedStatus, type FeedStatus } from './ocdsSync';
 import { profileForClient } from './fieldCrypto';
 import { buildMorningShortlist } from './morningShortlist';
 
+import { readTenderDocuments, type TenderDocumentResult, type PortalDoc } from './portalDocument';
+
 export interface TenderFeedDeps {
   foundation: Foundation;
   store: Map<string, any>;
@@ -29,13 +31,42 @@ export interface TenderFeedDeps {
   status?: FeedStatus;
   /** Pulls Treasury open data into the store. Absent in tests that never call out. */
   refresh?: () => Promise<unknown>;
+  /** Reads a tender's public portal documents. Tests inject a stub; default hits the portal. */
+  readDocuments?: (docs: PortalDoc[]) => Promise<TenderDocumentResult>;
 }
 
 const MIN_MANUAL_REFRESH_MS = 5 * 60 * 1000;
+const DOC_WINDOW_MS = 10 * 60 * 1000;
+const DOC_MAX_PER_WINDOW = 20;
 
 export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): void {
   const { foundation, store, refresh } = deps;
   const status = deps.status || createFeedStatus();
+  const readDocuments = deps.readDocuments || ((docs: PortalDoc[]) => readTenderDocuments(docs));
+  const docHits = new Map<string, number[]>();
+
+  // Analyze straight from the portal: reads the public document(s) the portal
+  // lists for one tender. The client only names the tender; the document URLs
+  // come from our own stored feed record, never from the request.
+  app.post('/api/etenders/document', foundation.requireAuth, async (req: Request, res: Response) => {
+    const ref = typeof req.body?.referenceNumber === 'string' ? req.body.referenceNumber.trim() : '';
+    const rec: any = ref ? Array.from(store.values()).find((t: any) => !t.tenantId && t.referenceNumber === ref) : null;
+    if (!rec) {
+      res.status(404).json({ success: false, error: 'unknown_tender', message: 'That tender is not in the current feed.' });
+      return;
+    }
+    const now = Date.now();
+    const hits = (docHits.get(req.auth!.tenantId) || []).filter(t => now - t < DOC_WINDOW_MS);
+    if (hits.length >= DOC_MAX_PER_WINDOW) {
+      res.status(429).json({ success: false, error: 'rate_limited', message: 'Too many document pulls. Try again in a few minutes.' });
+      return;
+    }
+    hits.push(now);
+    docHits.set(req.auth!.tenantId, hits);
+    const docs: PortalDoc[] = Array.isArray(rec.documents) ? rec.documents : [];
+    const result = await readDocuments(docs);
+    res.status(result.success ? 200 : result.error === 'no_document' ? 404 : 422).json(result);
+  });
 
   // Manual refresh of the shared feed from Treasury open data. Session required
   // in every mode. Rate-limited: at most one pull per MIN_MANUAL_REFRESH_MS, so
@@ -72,7 +103,8 @@ export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): vo
       csdMandatory: false,
       cidbGrading: t.cidbGradingRequired,
       rawSampleText: t.rawTextExcerpt,
-      documents: t.documents || []
+      documents: t.documents || [],
+      documentCount: Array.isArray(t.documents) ? t.documents.length : 0
     }));
     res.json({ success: true, leads, count: leads.length, source: leads.length ? status.source : 'No tenders loaded yet', status });
   });
@@ -100,7 +132,9 @@ export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): vo
     const tenders = Array.from(store.values()).filter(
       (t: any) => !t.tenantId || t.tenantId === req.auth!.tenantId
     );
-    const items = buildMorningShortlist(tenders, profile as any, new Date());
+    const docCounts = new Map<string, number>();
+    for (const t of tenders as any[]) docCounts.set(t.referenceNumber, Array.isArray(t.documents) ? t.documents.length : 0);
+    const items = buildMorningShortlist(tenders, profile as any, new Date()).map(i => ({ ...i, documentCount: docCounts.get(i.referenceNumber) || 0 }));
     res.json({ success: true, count: items.length, items, generatedAt: new Date().toISOString(), status });
   });
 }

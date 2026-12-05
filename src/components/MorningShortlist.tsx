@@ -3,6 +3,7 @@ import { Sunrise, ArrowRight, CheckCircle2, AlertTriangle, XCircle, Clock } from
 import type { ITender } from '../lib/types/tender';
 
 interface ShortlistItem {
+  documentCount?: number;
   title: string;
   referenceNumber: string;
   issuingDepartment: string;
@@ -21,7 +22,7 @@ interface ShortlistItem {
 
 interface MorningShortlistProps {
   signedIn: boolean;
-  onSelectTenderForAnalysis: (tender: Partial<ITender>) => void;
+  onSelectTenderForAnalysis: (tender: Partial<ITender> & { documentCount?: number }) => void;
   isDarkMode?: boolean;
 }
 
@@ -116,7 +117,8 @@ export const MorningShortlist: React.FC<MorningShortlistProps> = ({ signedIn, on
                     issuingDepartment: item.issuingDepartment,
                     closingDate: item.closingDate || undefined,
                     category: item.category as any,
-                    province: item.province
+                    province: item.province,
+                    documentCount: item.documentCount
                   })}
                   className="flex items-center gap-1 px-3 py-1.5 min-h-[40px] text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-md transition-colors shadow-2xs shrink-0"
                 >

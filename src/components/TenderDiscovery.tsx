@@ -4,7 +4,7 @@ import { IDiscoveredLead, ITender } from '../lib/types/tender';
 import { MorningShortlist } from './MorningShortlist';
 
 interface TenderDiscoveryProps {
-  onSelectTenderForAnalysis: (tender: Partial<ITender>) => void;
+  onSelectTenderForAnalysis: (tender: Partial<ITender> & { documentCount?: number }) => void;
   signedIn?: boolean;
   isDarkMode?: boolean;
 }
@@ -318,7 +318,8 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
                     category: lead.category as any,
                     province: lead.province,
                     cidbGradingRequired: lead.cidbGrading,
-                    rawTextExcerpt: lead.rawSampleText || lead.snippet
+                    rawTextExcerpt: lead.rawSampleText || lead.snippet,
+                    documentCount: lead.documentCount
                   });
                 }}
                 className="flex items-center gap-1 px-3 py-1.5 min-h-[40px] text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-md transition-colors shadow-2xs"

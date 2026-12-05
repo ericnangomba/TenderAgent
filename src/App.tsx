@@ -202,7 +202,47 @@ export default function App() {
     setIsSkeletonModalOpen(true);
   };
 
-  const handleSelectTenderFromDiscovery = (tender: Partial<ITender>) => {
+  const [analyzerNotice, setAnalyzerNotice] = useState<{ tone: 'info' | 'warn' | 'ok'; text: string } | null>(null);
+  const [docVersion, setDocVersion] = useState(0);
+
+  // Analyze from the feed: pull the tender's own public document from the
+  // eTenders portal and read it. If the portal lists none, or it cannot be
+  // read, say so plainly and fall back to the short description only.
+  const handleSelectTenderFromDiscovery = async (tender: Partial<ITender> & { documentCount?: number }) => {
+    const base = buildSelectedTender(tender);
+    setSelectedTender(base);
+    setActiveTab('analyzer');
+    if (!tender.referenceNumber) { setAnalyzerNotice(null); return; }
+    if (!tender.documentCount) {
+      setAnalyzerNotice({ tone: 'warn', text: 'The eTenders portal lists no document for this tender, so only its short description is loaded. Upload the document if you have it.' });
+      setDocVersion(v => v + 1);
+      return;
+    }
+    setAnalyzerNotice({ tone: 'info', text: 'Fetching the tender document from the eTenders portal...' });
+    setDocVersion(v => v + 1);
+    try {
+      const res = await fetch('/api/etenders/document', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ referenceNumber: tender.referenceNumber })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && data.text) {
+        setSelectedTender({ ...base, rawTextExcerpt: data.text });
+        const files = (data.read || []).map((r: any) => `${r.title} (${r.pages} p)`).join(', ');
+        const skipped = (data.skipped || []).length ? ` Not read: ${data.skipped.map((s: any) => `${s.title} (${s.reason})`).join('; ')}.` : '';
+        const cut = data.truncated ? ' The text was cut at the size limit.' : '';
+        setAnalyzerNotice({ tone: 'ok', text: `Loaded from the eTenders portal: ${files}.${skipped}${cut} Press "Check this document" to run the check.` });
+      } else {
+        setAnalyzerNotice({ tone: 'warn', text: `${data.message || 'Could not get the document from the eTenders portal.'} Only the short description is loaded. Upload the document if you have it.` });
+      }
+    } catch {
+      setAnalyzerNotice({ tone: 'warn', text: 'Could not reach the server to fetch the document. Only the short description is loaded.' });
+    }
+    setDocVersion(v => v + 1);
+  };
+
+  const buildSelectedTender = (tender: Partial<ITender>): ITender => {
     const fullTender: ITender = {
       title: tender.title || 'South African Public Sector RFP',
       referenceNumber: tender.referenceNumber || 'RFP-2026',
@@ -225,8 +265,7 @@ export default function App() {
       rawTextExcerpt: tender.rawTextExcerpt || tender.title,
       createdAt: new Date().toISOString()
     };
-    setSelectedTender(fullTender);
-    setActiveTab('analyzer');
+    return fullTender;
   };
 
   const handleSwitchToCalculator = (pointsSystem: '80/20' | '90/10', tenderTitle: string) => {
@@ -311,7 +350,9 @@ export default function App() {
               onAnalysisComplete={handleAnalysisComplete}
               onOpenSkeleton={handleOpenSkeleton}
               onSwitchToCalculator={handleSwitchToCalculator}
+              key={`${selectedTender?.referenceNumber || 'none'}-${docVersion}`}
               initialSelectedTender={selectedTender}
+              notice={analyzerNotice}
               isAdmin={Boolean(auth?.isAdmin)}
               isDarkMode={isDarkMode}
             />
