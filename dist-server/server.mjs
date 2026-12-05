@@ -252,7 +252,7 @@ var init_mfa = __esm({
 var DOCUMENT_REDACTION_NOTICE = "Tender-text redaction matches 13-16 digit ID/card-like runs, email addresses, SA phone numbers in contiguous, spaced or +27 forms, and VAT-like numbers. Dash-separated local phones, names, physical addresses and other personal details can still pass through. This is not a guarantee that a document is safe to share with cloud AI.";
 
 // server.ts
-import express from "express";
+import express2 from "express";
 import { createServer as createViteServer } from "vite";
 import fs2 from "fs";
 import path2 from "path";
@@ -295,18 +295,18 @@ var PAGE_MARKER = /^\s*--\s*(\d+)\s+of\s+\d+\s*--\s*$/;
 var PAGE_ANY = /^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/m;
 var MAX_QUOTE = 320;
 function sentences(text) {
-  let page = PAGE_ANY.test(text || "") ? 1 : void 0;
+  let page2 = PAGE_ANY.test(text || "") ? 1 : void 0;
   let buf = "";
   const marks = [];
   for (const line of (text || "").split("\n")) {
     const pm = PAGE_MARKER.exec(line);
     if (pm) {
-      page = Number(pm[1]) + 1;
+      page2 = Number(pm[1]) + 1;
       continue;
     }
     const t = line.trim();
     if (!t) continue;
-    marks.push({ at: buf.length, page });
+    marks.push({ at: buf.length, page: page2 });
     buf += t + " ";
   }
   const pageAt = (i) => {
@@ -376,15 +376,15 @@ function findExtraRequirements(text) {
     out.push({ key: "insurance", label: "Insurance", quote: clip(ins.text, /insurance/i), page: ins.page });
   }
   const formLines = [];
-  let page = PAGE_ANY.test(text || "") ? 1 : void 0;
+  let page2 = PAGE_ANY.test(text || "") ? 1 : void 0;
   for (const raw2 of (text || "").split("\n")) {
     const pm = PAGE_MARKER.exec(raw2);
     if (pm) {
-      page = Number(pm[1]) + 1;
+      page2 = Number(pm[1]) + 1;
       continue;
     }
     const m = raw2.match(/^\s*\d+\.?\s+FORM\s+[\u201c"]?([A-Z0-9])(?![A-Za-z])[\u201d"]?\s*[-\u2013]?\s*(.{3,80})$/);
-    if (m) formLines.push({ line: norm(raw2), page, name: `Form ${m[1]}` });
+    if (m) formLines.push({ line: norm(raw2), page: page2, name: `Form ${m[1]}` });
   }
   const sbd = Array.from(new Set(Array.from((text || "").matchAll(/\bSBD\s*(\d(?:\.\d)?)\b/g)).map((m) => `SBD ${m[1]}`)));
   if (formLines.length >= 3) {
@@ -556,18 +556,18 @@ var MAX_LEN = 320;
 var PAGE_MARKER2 = /^\s*--\s*(\d+)\s+of\s+\d+\s*--\s*$/;
 function segments(text) {
   const out = [];
-  let page = /^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/m.test(text) ? 1 : void 0;
+  let page2 = /^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/m.test(text) ? 1 : void 0;
   for (const line of text.split("\n")) {
     const m = PAGE_MARKER2.exec(line);
     if (m) {
-      page = Number(m[1]) + 1;
+      page2 = Number(m[1]) + 1;
       continue;
     }
     const trimmed = line.trim();
     if (!trimmed) continue;
     for (const s of trimmed.split(/(?<=[.!?])\s+(?=[A-Z(])/)) {
       const t = s.trim();
-      if (t) out.push({ text: t, page });
+      if (t) out.push({ text: t, page: page2 });
     }
   }
   return out;
@@ -1164,8 +1164,8 @@ async function fetchOpenTenders(opts = {}) {
   let failedPages = 0;
   let okPages = 0;
   let lastStatus = 0;
-  for (let page = 1; page <= maxPages; page++) {
-    const url = `${OCDS_BASE}?PageNumber=${page}&PageSize=${pageSize}&dateFrom=${from}&dateTo=${to}`;
+  for (let page2 = 1; page2 <= maxPages; page2++) {
+    const url = `${OCDS_BASE}?PageNumber=${page2}&PageSize=${pageSize}&dateFrom=${from}&dateTo=${to}`;
     let body = null;
     for (let attempt = 1; attempt <= 3 && !body; attempt++) {
       try {
@@ -1254,8 +1254,8 @@ async function fetchPortalOpenTenders(opts = {}) {
   let okPages = 0;
   let lastStatus = 0;
   let total = Infinity;
-  for (let page = 0; page < maxPages && page * length < total; page++) {
-    const url = `${PORTAL_BASE}/Home/PaginatedTenderOpportunities?draw=${page + 1}&start=${page * length}&length=${length}&status=1&order%5B0%5D%5Bcolumn%5D=2&order%5B0%5D%5Bdir%5D=desc`;
+  for (let page2 = 0; page2 < maxPages && page2 * length < total; page2++) {
+    const url = `${PORTAL_BASE}/Home/PaginatedTenderOpportunities?draw=${page2 + 1}&start=${page2 * length}&length=${length}&status=1&order%5B0%5D%5Bcolumn%5D=2&order%5B0%5D%5Bdir%5D=desc`;
     let body = null;
     for (let attempt = 1; attempt <= 3 && !body; attempt++) {
       try {
@@ -1917,6 +1917,248 @@ function registerTenderFeedRoutes(app2, deps) {
   });
 }
 
+// src/lib/server/morningEmail.ts
+init_fieldCrypto();
+import crypto from "node:crypto";
+import express from "express";
+
+// src/lib/server/shortlistEmail.ts
+var DIGEST_MAX_ITEMS = 8;
+var VERDICT_LABEL = {
+  ready: "Looks ready",
+  close: "Close, a few gaps",
+  unchecked: "Not checked yet (requirements not in the feed)",
+  gaps: "Has gaps"
+};
+function buildDigestEmail(input) {
+  const items = input.items.filter((i) => i.daysToClose >= 0).slice(0, DIGEST_MAX_ITEMS);
+  if (!items.length) return null;
+  const updated = input.feedUpdatedAt ? new Date(input.feedUpdatedAt) : null;
+  const updatedText = updated && !Number.isNaN(updated.getTime()) ? `Tender feed last updated: ${updated.toISOString().slice(0, 16).replace("T", " ")} UTC.` : "Tender feed last-updated time is not available.";
+  const lines = [
+    `Your morning shortlist: ${items.length} open tender${items.length === 1 ? "" : "s"} matched against your saved profile.`,
+    updatedText,
+    ""
+  ];
+  items.forEach((i, n) => {
+    lines.push(`${n + 1}. ${i.title}`);
+    lines.push(`   ${i.issuingDepartment || "Issuer not stated"} | Ref ${i.referenceNumber || "n/a"} | closes in ${i.daysToClose} day${i.daysToClose === 1 ? "" : "s"}`);
+    lines.push(`   ${VERDICT_LABEL[i.verdict]}${i.gaps.length ? ": " + i.gaps.slice(0, 2).join("; ") : ""}`);
+    lines.push("");
+  });
+  lines.push("This is a first pass from the public feed. Open the tender document and check every requirement against it.");
+  lines.push(`Open TenderAgent: ${input.appUrl}`);
+  lines.push("");
+  lines.push(`You get this because you turned on the morning email. Stop it any time: ${input.unsubscribeUrl}`);
+  return { to: input.to, subject: `Your tender shortlist: ${items.length} to look at`, text: lines.join("\n"), headers: { "List-Unsubscribe": `<${input.unsubscribeUrl}>` } };
+}
+async function sendDigests(opts) {
+  const allow = opts.allowlist ? new Set(opts.allowlist.map((a) => a.trim().toLowerCase())) : null;
+  const run = { sent: [], skipped: [] };
+  for (const r of opts.recipients) {
+    if (!r.optedIn) {
+      run.skipped.push({ email: r.email, reason: "not_opted_in" });
+      continue;
+    }
+    if (allow && !allow.has(r.email.trim().toLowerCase())) {
+      run.skipped.push({ email: r.email, reason: "not_allowed" });
+      continue;
+    }
+    const mail = buildDigestEmail({ to: r.email, items: r.items, feedUpdatedAt: opts.feedUpdatedAt, unsubscribeUrl: r.unsubscribeUrl, appUrl: opts.appUrl });
+    if (!mail) {
+      run.skipped.push({ email: r.email, reason: "nothing_to_send" });
+      continue;
+    }
+    const res = await opts.sender.send(mail);
+    if (res.ok) run.sent.push(r.email);
+    else run.skipped.push({ email: r.email, reason: "send_failed" });
+  }
+  return run;
+}
+
+// src/lib/server/morningEmail.ts
+var b64 = (s) => Buffer.from(s).toString("base64url");
+function mac(key, tenantId) {
+  return crypto.createHmac("sha256", key).update(`morning-email-unsubscribe:${tenantId}`).digest("base64url");
+}
+function makeUnsubscribeToken(key, tenantId) {
+  return `${b64(tenantId)}.${mac(key, tenantId)}`;
+}
+function readUnsubscribeToken(key, token) {
+  if (!key || typeof token !== "string" || token.length > 300) return null;
+  const [idPart, sig] = token.split(".");
+  if (!idPart || !sig) return null;
+  let tenantId;
+  try {
+    tenantId = Buffer.from(idPart, "base64url").toString("utf8");
+  } catch {
+    return null;
+  }
+  if (!tenantId) return null;
+  const want = Buffer.from(mac(key, tenantId));
+  const got = Buffer.from(sig);
+  if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) return null;
+  return tenantId;
+}
+function stripClientMorningEmail(body) {
+  const { morningEmail: _ignored, ...rest } = body || {};
+  return rest;
+}
+var dayKey = (d) => new Date(d.getTime() + 2 * 36e5).toISOString().slice(0, 10);
+var MAX_FEED_AGE_MS = 30 * 60 * 60 * 1e3;
+async function runMorningDigest(deps, now = /* @__PURE__ */ new Date()) {
+  const { foundation: foundation2, store, status } = deps;
+  const repo = foundation2.repos.profiles;
+  const key = foundation2.config.profileFieldKey;
+  if (!deps.deliveryEnabled) return { ran: false, reason: "delivery_off" };
+  if (!key) return { ran: false, reason: "no_unsubscribe_key" };
+  if (!repo.listMorningEmailOptIns) return { ran: false, reason: "driver_cannot_list" };
+  const synced = status.lastSyncedAt ? new Date(status.lastSyncedAt) : null;
+  if (!synced || now.getTime() - synced.getTime() > MAX_FEED_AGE_MS) return { ran: false, reason: "feed_stale" };
+  const today = dayKey(now);
+  const rows = await repo.listMorningEmailOptIns();
+  const tenders = Array.from(store.values());
+  const recipients = [];
+  for (const row of rows) {
+    const me = row.profile.morningEmail;
+    if (!me?.optedIn || typeof me.email !== "string" || !me.email || me.lastSentDay === today) continue;
+    const profile = profileForClient(key, row.profile);
+    const visible = tenders.filter((t) => !t.tenantId || t.tenantId === row.tenantId);
+    recipients.push({
+      tenantId: row.tenantId,
+      email: me.email,
+      optedIn: true,
+      items: buildMorningShortlist(visible, profile, now),
+      unsubscribeUrl: `${deps.appUrl}/api/unsubscribe?t=${makeUnsubscribeToken(key, row.tenantId)}`
+    });
+  }
+  const run = await sendDigests({ recipients, sender: deps.sender, feedUpdatedAt: status.lastSyncedAt, appUrl: deps.appUrl, allowlist: deps.allowlist });
+  for (const r of recipients.filter((r2) => run.sent.includes(r2.email))) {
+    const cur = await repo.get(r.tenantId);
+    if (!cur || !cur.profile.morningEmail?.optedIn) continue;
+    await repo.put({ tenantId: r.tenantId, profile: { ...cur.profile, morningEmail: { ...cur.profile.morningEmail, lastSentDay: today } }, updatedAt: cur.updatedAt });
+  }
+  return { ran: true, sent: run.sent.length, skipped: run.skipped.length };
+}
+function nextRunAt(now) {
+  const t = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 4, 0, 0));
+  return t.getTime() > now.getTime() ? t : new Date(t.getTime() + 24 * 36e5);
+}
+function scheduleMorningDigest(run) {
+  const arm = () => {
+    const wait = nextRunAt(/* @__PURE__ */ new Date()).getTime() - Date.now();
+    setTimeout(() => {
+      run().catch(() => console.error("[morning-email] run failed; will try again tomorrow.")).finally(arm);
+    }, wait).unref();
+  };
+  arm();
+}
+var page = (title, body) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;color:#14201C"><h1 style="font-size:1.3rem">${title}</h1>${body}</body>`;
+var esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+function registerMorningEmailRoutes(app2, deps) {
+  const { foundation: foundation2 } = deps;
+  const repo = foundation2.repos.profiles;
+  const key = () => foundation2.config.profileFieldKey;
+  app2.get("/api/morning-email", foundation2.requireAuth, async (req, res) => {
+    const stored = await repo.get(req.auth.tenantId);
+    const me = stored?.profile?.morningEmail;
+    res.json({ success: true, optedIn: me?.optedIn === true, email: me?.optedIn ? me.email : null, deliveryAvailable: deps.deliveryEnabled && !!key() });
+  });
+  app2.post("/api/morning-email", foundation2.requireAuth, async (req, res) => {
+    const want = req.body?.optedIn;
+    if (typeof want !== "boolean") {
+      res.status(400).json({ success: false, error: "optedIn must be true or false" });
+      return;
+    }
+    const tenantId = req.auth.tenantId;
+    const stored = await repo.get(tenantId);
+    const profile = { ...stored?.profile || {} };
+    if (want) {
+      const user = await foundation2.repos.users.getById(req.auth.userId);
+      if (!user?.email) {
+        res.status(400).json({ success: false, error: "no_email_on_account" });
+        return;
+      }
+      profile.morningEmail = { optedIn: true, email: user.email, at: (/* @__PURE__ */ new Date()).toISOString() };
+    } else {
+      delete profile.morningEmail;
+    }
+    await repo.put({ tenantId, profile, updatedAt: /* @__PURE__ */ new Date() });
+    res.json({ success: true, optedIn: want });
+  });
+  app2.get("/api/unsubscribe", (req, res) => {
+    const token = String(req.query.t || "");
+    if (!readUnsubscribeToken(key(), token)) {
+      res.status(400).type("html").send(page("Link not valid", "<p>This unsubscribe link is not valid. You can also switch the morning email off in TenderAgent, under Settings.</p>"));
+      return;
+    }
+    res.type("html").send(page("Stop the morning email?", `<form method="post" action="/api/unsubscribe"><input type="hidden" name="t" value="${esc(token)}"><button style="padding:.6rem 1rem;font-size:1rem">Yes, unsubscribe me</button></form>`));
+  });
+  app2.post("/api/unsubscribe", express.urlencoded({ extended: false, limit: "2kb" }), async (req, res) => {
+    const token = String(req.body?.t || req.query.t || "");
+    const tenantId = readUnsubscribeToken(key(), token);
+    if (!tenantId) {
+      res.status(400).type("html").send(page("Link not valid", "<p>This unsubscribe link is not valid.</p>"));
+      return;
+    }
+    const stored = await repo.get(tenantId);
+    if (stored && stored.profile.morningEmail) {
+      const profile = { ...stored.profile };
+      delete profile.morningEmail;
+      await repo.put({ tenantId, profile, updatedAt: stored.updatedAt });
+    }
+    res.type("html").send(page("You are unsubscribed", "<p>You will not get the morning email any more. You can turn it back on in TenderAgent, under Settings.</p>"));
+  });
+}
+
+// src/lib/server/email/sender.ts
+var LogEmailSender = class {
+  constructor() {
+    this.outbox = [];
+  }
+  async send(message) {
+    this.outbox.push(message);
+    console.log(`[email:log] to=${message.to} subject=${message.subject}`);
+    return { ok: true, id: `log-${this.outbox.length}` };
+  }
+};
+var ResendEmailSender = class {
+  constructor(apiKey, from, fetchImpl = fetch) {
+    this.apiKey = apiKey;
+    this.from = from;
+    this.fetchImpl = fetchImpl;
+  }
+  async send(message) {
+    try {
+      const res = await this.fetchImpl("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ from: this.from, to: [message.to], subject: message.subject, text: message.text, ...message.headers ? { headers: message.headers } : {} }),
+        signal: AbortSignal.timeout(15e3)
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) return { ok: false, error: `resend ${res.status}` };
+      console.log(`[email:resend] to=${message.to} subject=${message.subject}`);
+      return { ok: true, id: typeof body.id === "string" ? body.id : void 0 };
+    } catch {
+      return { ok: false, error: "resend not reachable" };
+    }
+  }
+};
+function createEmailSender(config) {
+  const provider = (config.provider ?? "log").trim().toLowerCase();
+  if (provider === "log" || provider === "mock" || provider === "") {
+    return new LogEmailSender();
+  }
+  if (provider === "resend") {
+    if (!config.apiKey || !config.from) {
+      throw new Error("EMAIL_PROVIDER=resend is not available without RESEND_API_KEY and EMAIL_FROM. Unset EMAIL_PROVIDER to use the log sender.");
+    }
+    return new ResendEmailSender(config.apiKey, config.from, config.fetchImpl);
+  }
+  throw new Error(`EMAIL_PROVIDER=${provider} is not available. Use 'resend' or leave it unset.`);
+}
+
 // src/lib/server/generatedDatasets.ts
 function registerGeneratedDatasetRoute(app2, deps) {
   const { foundation: foundation2, store, datasets } = deps;
@@ -2482,6 +2724,9 @@ function createMemoryRepos() {
       },
       async delete(tenantId) {
         profiles.delete(tenantId);
+      },
+      async listMorningEmailOptIns() {
+        return [...profiles.values()].filter((p) => p.profile?.morningEmail?.optedIn === true).map(clone);
       }
     },
     applications: {
@@ -4996,6 +5241,10 @@ function createPostgresRepos(pool, tenantConstraintsReady = false) {
       },
       async delete(tenantId) {
         await pool.query("DELETE FROM foundation_profiles WHERE tenant_id = $1", [tenantId]);
+      },
+      async listMorningEmailOptIns() {
+        const { rows } = await pool.query(`SELECT * FROM foundation_profiles WHERE profile->'morningEmail'->>'optedIn' = 'true'`);
+        return rows.map((r) => ({ tenantId: r.tenant_id, profile: typeof r.profile === "string" ? JSON.parse(r.profile) : r.profile, updatedAt: asDate(r.updated_at) }));
       }
     },
     applications: {
@@ -5161,7 +5410,7 @@ if (foundation.repos.sessions.pruneExpired) {
 }
 var __filename = fileURLToPath(import.meta.url);
 var __dirname = path2.dirname(__filename);
-var app = express();
+var app = express2();
 var PORT = Number(process.env.PORT) || 3001;
 app.set("trust proxy", foundation.config.trustProxy);
 function isLoopbackEndpoint(raw2) {
@@ -5201,7 +5450,7 @@ app.use((req, res, next) => {
   foundation.restoreReconciliationMiddleware(req, res, next);
 });
 app.use("/api/billing/webhook", foundation.webhookRouter);
-app.use(express.json({ limit: "50mb" }));
+app.use(express2.json({ limit: "50mb" }));
 app.use(foundation.originCheckMiddleware);
 app.use("/api", foundation.apiCacheHeaders);
 app.use(foundation.sessionMiddleware);
@@ -5209,7 +5458,7 @@ app.use(foundation.tenantWorkMiddleware);
 app.use(foundation.guardMiddleware);
 app.use("/api", foundation.router);
 app.use("/api/admin", foundation.adminRouter);
-app.use(express.urlencoded({ limit: "50mb", extended: true }));
+app.use(express2.urlencoded({ limit: "50mb", extended: true }));
 var userSmeProfile = {};
 var PLATFORM_MODELS = [
   {
@@ -5455,6 +5704,27 @@ app.post("/api/parse-document", heavyOpLimiter, async (req, res) => {
 var feedStatus = createFeedStatus();
 var refreshFeed = () => refreshOcdsFeed(inMemoryTenderStore, feedStatus, { days: 60 });
 registerTenderFeedRoutes(app, { foundation, store: inMemoryTenderStore, status: feedStatus, refresh: refreshFeed });
+var morningSender = new LogEmailSender();
+try {
+  morningSender = createEmailSender({ provider: process.env.EMAIL_PROVIDER, apiKey: process.env.RESEND_API_KEY, from: process.env.EMAIL_FROM });
+} catch (err) {
+  console.error(`[morning-email] ${err.message} Using the log sender (nothing is sent).`);
+}
+var morningDeps = {
+  foundation,
+  store: inMemoryTenderStore,
+  status: feedStatus,
+  sender: morningSender,
+  appUrl: (foundation.config.publicOrigin || "").replace(/\/$/, ""),
+  deliveryEnabled: !(morningSender instanceof LogEmailSender) && process.env.MORNING_EMAIL_ENABLED === "true" && !!foundation.config.publicOrigin,
+  allowlist: (process.env.MORNING_EMAIL_ALLOWLIST || "").split(",").map((a) => a.trim()).filter(Boolean)
+};
+if (!morningDeps.allowlist.length) delete morningDeps.allowlist;
+registerMorningEmailRoutes(app, morningDeps);
+if (morningDeps.deliveryEnabled) {
+  scheduleMorningDigest(() => runMorningDigest(morningDeps).then((r) => console.log("[morning-email] run", JSON.stringify(r))));
+  console.log(`[morning-email] scheduled for 06:00 SAST${morningDeps.allowlist ? " (test mode: allowlist only)" : ""}.`);
+}
 app.get("/api/models", (req, res) => {
   res.json({
     success: true,
@@ -5522,7 +5792,7 @@ app.post("/api/profile", foundation.requireAuth, async (req, res) => {
   try {
     const existing = await foundation.repos.profiles.get(req.auth.tenantId);
     const key = foundation.config.profileFieldKey;
-    const saved = prepareProfileSave(key, existing?.profile || {}, req.body || {});
+    const saved = prepareProfileSave(key, existing?.profile || {}, stripClientMorningEmail(req.body || {}));
     await foundation.repos.profiles.put({ tenantId: req.auth.tenantId, profile: saved, updatedAt: /* @__PURE__ */ new Date() });
     res.json({ success: true, profile: profileForClient(key, saved) });
   } catch (error) {
@@ -5728,7 +5998,7 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = [path2.resolve(__dirname, "dist"), path2.resolve(__dirname, "..", "dist"), path2.resolve(process.cwd(), "dist")].find((d) => fs2.existsSync(path2.join(d, "index.html"))) || path2.resolve(__dirname, "dist");
-    app.use(express.static(distDir));
+    app.use(express2.static(distDir));
     app.get("*", (req, res) => {
       res.sendFile(path2.resolve(distDir, "index.html"));
     });

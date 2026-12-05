@@ -1,0 +1,169 @@
+/**
+ * Morning shortlist email: opt-in, unsubscribe, daily 06:00 (SAST) run.
+ *
+ * Opt-in lives in the tenant's saved profile (profile.morningEmail), so it
+ * follows the profile's own delete and the account erasure with no new table.
+ * The email address is copied from the signed-in user when they switch it on;
+ * a client can never set it (see stripClientMorningEmail).
+ * Unsubscribe links carry a stateless HMAC token derived from PROFILE_FIELD_KEY
+ * with its own purpose label, so no new secret is needed.
+ */
+import crypto from 'node:crypto';
+import express, { type Express, type Request, type Response } from 'express';
+import type { Foundation } from './foundation';
+import type { EmailSender } from './email/sender';
+import type { FeedStatus } from './ocdsSync';
+import { profileForClient } from './fieldCrypto';
+import { buildMorningShortlist } from './morningShortlist';
+import { sendDigests, type DigestRecipient } from './shortlistEmail';
+
+const b64 = (s: string | Buffer) => Buffer.from(s).toString('base64url');
+
+function mac(key: string, tenantId: string): string {
+  return crypto.createHmac('sha256', key).update(`morning-email-unsubscribe:${tenantId}`).digest('base64url');
+}
+
+export function makeUnsubscribeToken(key: string, tenantId: string): string {
+  return `${b64(tenantId)}.${mac(key, tenantId)}`;
+}
+
+/** Returns the tenant id for a genuine token, otherwise null. */
+export function readUnsubscribeToken(key: string, token: unknown): string | null {
+  if (!key || typeof token !== 'string' || token.length > 300) return null;
+  const [idPart, sig] = token.split('.');
+  if (!idPart || !sig) return null;
+  let tenantId: string;
+  try { tenantId = Buffer.from(idPart, 'base64url').toString('utf8'); } catch { return null; }
+  if (!tenantId) return null;
+  const want = Buffer.from(mac(key, tenantId));
+  const got = Buffer.from(sig);
+  if (want.length !== got.length || !crypto.timingSafeEqual(want, got)) return null;
+  return tenantId;
+}
+
+/** A client body must never set the opt-in or its address. */
+export function stripClientMorningEmail<T extends Record<string, any>>(body: T): T {
+  const { morningEmail: _ignored, ...rest } = body || ({} as T);
+  return rest as T;
+}
+
+const dayKey = (d: Date) => new Date(d.getTime() + 2 * 3600_000).toISOString().slice(0, 10); // SAST day
+
+export interface MorningEmailDeps {
+  foundation: Foundation;
+  store: Map<string, any>;
+  status: FeedStatus;
+  sender: EmailSender;
+  appUrl: string;
+  /** True only when a live provider is configured and sending is switched on. */
+  deliveryEnabled: boolean;
+  /** Test sends: when set, only these addresses can receive mail. */
+  allowlist?: string[];
+}
+
+export const MAX_FEED_AGE_MS = 30 * 60 * 60 * 1000;
+
+export async function runMorningDigest(deps: MorningEmailDeps, now: Date = new Date()) {
+  const { foundation, store, status } = deps;
+  const repo = foundation.repos.profiles;
+  const key = foundation.config.profileFieldKey;
+  if (!deps.deliveryEnabled) return { ran: false as const, reason: 'delivery_off' };
+  if (!key) return { ran: false as const, reason: 'no_unsubscribe_key' };
+  if (!repo.listMorningEmailOptIns) return { ran: false as const, reason: 'driver_cannot_list' };
+  const synced = status.lastSyncedAt ? new Date(status.lastSyncedAt) : null;
+  if (!synced || now.getTime() - synced.getTime() > MAX_FEED_AGE_MS) return { ran: false as const, reason: 'feed_stale' };
+
+  const today = dayKey(now);
+  const rows = await repo.listMorningEmailOptIns();
+  const tenders = Array.from(store.values());
+  const recipients: (DigestRecipient & { tenantId: string })[] = [];
+  for (const row of rows) {
+    const me = (row.profile as any).morningEmail;
+    if (!me?.optedIn || typeof me.email !== 'string' || !me.email || me.lastSentDay === today) continue;
+    const profile = profileForClient(key, row.profile);
+    const visible = tenders.filter((t: any) => !t.tenantId || t.tenantId === row.tenantId);
+    recipients.push({
+      tenantId: row.tenantId,
+      email: me.email,
+      optedIn: true,
+      items: buildMorningShortlist(visible, profile as any, now),
+      unsubscribeUrl: `${deps.appUrl}/api/unsubscribe?t=${makeUnsubscribeToken(key, row.tenantId)}`,
+    });
+  }
+  const run = await sendDigests({ recipients, sender: deps.sender, feedUpdatedAt: status.lastSyncedAt, appUrl: deps.appUrl, allowlist: deps.allowlist });
+  for (const r of recipients.filter(r => run.sent.includes(r.email))) {
+    const cur = await repo.get(r.tenantId);
+    if (!cur || !(cur.profile as any).morningEmail?.optedIn) continue;
+    await repo.put({ tenantId: r.tenantId, profile: { ...cur.profile, morningEmail: { ...(cur.profile as any).morningEmail, lastSentDay: today } }, updatedAt: cur.updatedAt });
+  }
+  return { ran: true as const, sent: run.sent.length, skipped: run.skipped.length };
+}
+
+/** Next 06:00 SAST (04:00 UTC; South Africa has no daylight saving). */
+export function nextRunAt(now: Date): Date {
+  const t = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 4, 0, 0));
+  return t.getTime() > now.getTime() ? t : new Date(t.getTime() + 24 * 3600_000);
+}
+
+export function scheduleMorningDigest(run: () => Promise<unknown>): void {
+  const arm = () => {
+    const wait = nextRunAt(new Date()).getTime() - Date.now();
+    setTimeout(() => {
+      run().catch(() => console.error('[morning-email] run failed; will try again tomorrow.')).finally(arm);
+    }, wait).unref();
+  };
+  arm();
+}
+
+const page = (title: string, body: string) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;color:#14201C"><h1 style="font-size:1.3rem">${title}</h1>${body}</body>`;
+const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
+
+export function registerMorningEmailRoutes(app: Express, deps: MorningEmailDeps): void {
+  const { foundation } = deps;
+  const repo = foundation.repos.profiles;
+  const key = () => foundation.config.profileFieldKey;
+
+  app.get('/api/morning-email', foundation.requireAuth, async (req: Request, res: Response) => {
+    const stored = await repo.get(req.auth!.tenantId);
+    const me = (stored?.profile as any)?.morningEmail;
+    res.json({ success: true, optedIn: me?.optedIn === true, email: me?.optedIn ? me.email : null, deliveryAvailable: deps.deliveryEnabled && !!key() });
+  });
+
+  app.post('/api/morning-email', foundation.requireAuth, async (req: Request, res: Response) => {
+    const want = req.body?.optedIn;
+    if (typeof want !== 'boolean') { res.status(400).json({ success: false, error: 'optedIn must be true or false' }); return; }
+    const tenantId = req.auth!.tenantId;
+    const stored = await repo.get(tenantId);
+    const profile: Record<string, unknown> = { ...(stored?.profile || {}) };
+    if (want) {
+      const user = await foundation.repos.users.getById(req.auth!.userId);
+      if (!user?.email) { res.status(400).json({ success: false, error: 'no_email_on_account' }); return; }
+      profile.morningEmail = { optedIn: true, email: user.email, at: new Date().toISOString() };
+    } else {
+      delete profile.morningEmail;
+    }
+    await repo.put({ tenantId, profile, updatedAt: new Date() });
+    res.json({ success: true, optedIn: want });
+  });
+
+  // Unsubscribe: GET only shows a confirm button, so a mail scanner that opens
+  // the link cannot unsubscribe anyone. POST does the work. Both need the signed token.
+  app.get('/api/unsubscribe', (req: Request, res: Response) => {
+    const token = String(req.query.t || '');
+    if (!readUnsubscribeToken(key(), token)) { res.status(400).type('html').send(page('Link not valid', '<p>This unsubscribe link is not valid. You can also switch the morning email off in TenderAgent, under Settings.</p>')); return; }
+    res.type('html').send(page('Stop the morning email?', `<form method="post" action="/api/unsubscribe"><input type="hidden" name="t" value="${esc(token)}"><button style="padding:.6rem 1rem;font-size:1rem">Yes, unsubscribe me</button></form>`));
+  });
+
+  app.post('/api/unsubscribe', express.urlencoded({ extended: false, limit: '2kb' }), async (req: Request, res: Response) => {
+    const token = String(req.body?.t || req.query.t || '');
+    const tenantId = readUnsubscribeToken(key(), token);
+    if (!tenantId) { res.status(400).type('html').send(page('Link not valid', '<p>This unsubscribe link is not valid.</p>')); return; }
+    const stored = await repo.get(tenantId);
+    if (stored && (stored.profile as any).morningEmail) {
+      const profile: Record<string, unknown> = { ...stored.profile };
+      delete profile.morningEmail;
+      await repo.put({ tenantId, profile, updatedAt: stored.updatedAt });
+    }
+    res.type('html').send(page('You are unsubscribed', '<p>You will not get the morning email any more. You can turn it back on in TenderAgent, under Settings.</p>'));
+  });
+}

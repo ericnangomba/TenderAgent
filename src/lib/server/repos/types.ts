@@ -199,6 +199,8 @@ export interface FoundationRepos {
     get(tenantId: string): Promise<TenantProfile | null>;
     put(p: TenantProfile): Promise<void>;
     delete(tenantId: string): Promise<void>;
+    /** Tenants whose profile carries an active morning-email opt-in. Absent on drivers that cannot list. */
+    listMorningEmailOptIns?(): Promise<TenantProfile[]>;
   };
   applications: {
     create(a: BidApplication): Promise<void>;

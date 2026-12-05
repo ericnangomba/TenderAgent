@@ -52,7 +52,7 @@ export function buildDigestEmail(input: DigestInput): OutboundEmail | null {
   lines.push(`Open TenderAgent: ${input.appUrl}`);
   lines.push('');
   lines.push(`You get this because you turned on the morning email. Stop it any time: ${input.unsubscribeUrl}`);
-  return { to: input.to, subject: `Your tender shortlist: ${items.length} to look at`, text: lines.join('\n') };
+  return { to: input.to, subject: `Your tender shortlist: ${items.length} to look at`, text: lines.join('\n'), headers: { 'List-Unsubscribe': `<${input.unsubscribeUrl}>` } };
 }
 
 export interface DigestRecipient {

@@ -15,6 +15,8 @@ export interface OutboundEmail {
   to: string;
   subject: string;
   text: string;
+  /** Extra mail headers, e.g. List-Unsubscribe. */
+  headers?: Record<string, string>;
 }
 
 export interface SendResult {
@@ -46,6 +48,32 @@ export class LogEmailSender implements EmailSender {
 export interface EmailSenderConfig {
   /** EMAIL_PROVIDER env value. Unset or 'log'/'mock' selects the log sender. */
   provider?: string;
+  /** Resend API key (server env only) and the From line on a verified domain. */
+  apiKey?: string;
+  from?: string;
+  fetchImpl?: typeof fetch;
+}
+
+/** Resend over HTTPS. The key is read from server env and never logged. */
+export class ResendEmailSender implements EmailSender {
+  constructor(private apiKey: string, private from: string, private fetchImpl: typeof fetch = fetch) {}
+
+  async send(message: OutboundEmail): Promise<SendResult> {
+    try {
+      const res = await this.fetchImpl('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: this.from, to: [message.to], subject: message.subject, text: message.text, ...(message.headers ? { headers: message.headers } : {}) }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const body: any = await res.json().catch(() => ({}));
+      if (!res.ok) return { ok: false, error: `resend ${res.status}` };
+      console.log(`[email:resend] to=${message.to} subject=${message.subject}`);
+      return { ok: true, id: typeof body.id === 'string' ? body.id : undefined };
+    } catch {
+      return { ok: false, error: 'resend not reachable' };
+    }
+  }
 }
 
 export function createEmailSender(config: EmailSenderConfig): EmailSender {
@@ -53,10 +81,13 @@ export function createEmailSender(config: EmailSenderConfig): EmailSender {
   if (provider === 'log' || provider === 'mock' || provider === '') {
     return new LogEmailSender();
   }
-  throw new Error(
-    `EMAIL_PROVIDER=${provider} is not available: no live email provider is configured. ` +
-    `Unset EMAIL_PROVIDER (or set it to 'log') until a provider account and sending domain exist.`,
-  );
+  if (provider === 'resend') {
+    if (!config.apiKey || !config.from) {
+      throw new Error('EMAIL_PROVIDER=resend is not available without RESEND_API_KEY and EMAIL_FROM. Unset EMAIL_PROVIDER to use the log sender.');
+    }
+    return new ResendEmailSender(config.apiKey, config.from, config.fetchImpl);
+  }
+  throw new Error(`EMAIL_PROVIDER=${provider} is not available. Use 'resend' or leave it unset.`);
 }
 
 export function verificationEmail(to: string, link: string): OutboundEmail {
