@@ -1924,33 +1924,97 @@ import express from "express";
 
 // src/lib/server/shortlistEmail.ts
 var DIGEST_MAX_ITEMS = 8;
-var VERDICT_LABEL = {
-  ready: "Looks ready",
-  close: "Close, a few gaps",
-  unchecked: "Not checked yet (requirements not in the feed)",
-  gaps: "Has gaps"
+var TITLE_MAX = 90;
+var ACRONYMS = /* @__PURE__ */ new Set(["CIDB", "SARS", "SANRAL", "ICT", "RFQ", "RFP", "RFB", "PSIRA", "COIDA", "SA", "CSD", "BBBEE", "B-BBEE", "SITA", "WCG", "CCTV", "IT", "HVAC", "LED", "PPE", "VAT", "WC", "KZN", "EC", "NC", "GP", "FS", "NW", "LP", "MP", "II", "III", "IV", "ERP", "GIS", "SCM", "MFMA", "ESKOM", "PTY", "LTD", "NPO", "SMME", "EPWP", "DWS", "DBE", "SAPS", "SANDF"]);
+var SMALL = /* @__PURE__ */ new Set(["of", "the", "and", "for", "to", "in", "on", "at", "a", "an", "by", "or", "with", "as", "from"]);
+function tidyTitle(raw2) {
+  let t = (raw2 || "").replace(/\s+/g, " ").trim();
+  if (!t) return "Untitled tender";
+  const letters = t.replace(/[^A-Za-z]/g, "");
+  const upper = letters.replace(/[^A-Z]/g, "");
+  if (letters.length > 3 && upper.length / letters.length > 0.6) {
+    t = t.split(" ").map((w, i) => {
+      const bare = w.replace(/[^A-Za-z-]/g, "").toUpperCase();
+      if (ACRONYMS.has(bare)) return w;
+      if (/\d/.test(w)) return w;
+      const lower = w.toLowerCase();
+      if (i > 0 && SMALL.has(lower)) return lower;
+      return lower.replace(/(^|[-(\/])([a-z])/g, (_m, a, b) => a + b.toUpperCase());
+    }).join(" ");
+  }
+  if (t.length > TITLE_MAX) {
+    const cut = t.slice(0, TITLE_MAX);
+    t = cut.slice(0, Math.max(cut.lastIndexOf(" "), 40)).replace(/[\s,;:(-]+$/, "") + "\u2026";
+  }
+  return t;
+}
+function realReference(ref) {
+  const r = (ref || "").replace(/\s+/g, " ").trim();
+  if (!r || r.length > 32 || !/\d/.test(r)) return null;
+  return r;
+}
+function sast(iso) {
+  if (!iso) return "closing date not stated";
+  const d = new Date(new Date(iso).getTime() + 2 * 36e5);
+  if (Number.isNaN(d.getTime())) return "closing date not stated";
+  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const mon = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const hh = String(d.getUTCHours()).padStart(2, "0"), mm = String(d.getUTCMinutes()).padStart(2, "0");
+  return `${days[d.getUTCDay()]} ${d.getUTCDate()} ${mon[d.getUTCMonth()]} ${d.getUTCFullYear()}, ${hh}:${mm}`;
+}
+var left = (n) => n <= 0 ? "closes today" : n === 1 ? "1 day left" : `${n} days left`;
+var VERDICT = {
+  ready: { label: "Looks ready", color: "#0f7a4d" },
+  close: { label: "Close, a few gaps", color: "#a15c00" },
+  gaps: { label: "Has gaps", color: "#b3261e" },
+  unchecked: { label: "Requirements not read yet", color: "#5f6b66" }
 };
+var esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 function buildDigestEmail(input) {
   const items = input.items.filter((i) => i.daysToClose >= 0).slice(0, DIGEST_MAX_ITEMS);
   if (!items.length) return null;
   const updated = input.feedUpdatedAt ? new Date(input.feedUpdatedAt) : null;
-  const updatedText = updated && !Number.isNaN(updated.getTime()) ? `Tender feed last updated: ${updated.toISOString().slice(0, 16).replace("T", " ")} UTC.` : "Tender feed last-updated time is not available.";
-  const lines = [
-    `Your morning shortlist: ${items.length} open tender${items.length === 1 ? "" : "s"} matched against your saved profile.`,
-    updatedText,
-    ""
-  ];
-  items.forEach((i, n) => {
-    lines.push(`${n + 1}. ${i.title}`);
-    lines.push(`   ${i.issuingDepartment || "Issuer not stated"} | Ref ${i.referenceNumber || "n/a"} | closes in ${i.daysToClose} day${i.daysToClose === 1 ? "" : "s"}`);
-    lines.push(`   ${VERDICT_LABEL[i.verdict]}${i.gaps.length ? ": " + i.gaps.slice(0, 2).join("; ") : ""}`);
-    lines.push("");
+  const updatedText = updated && !Number.isNaN(updated.getTime()) ? `Tender feed last updated ${sast(updated.toISOString())} (SA time).` : "Tender feed last-updated time is not available.";
+  const anyUnchecked = items.some((i) => i.verdict === "unchecked");
+  const note = "Requirements not read yet: open the tender in TenderAgent and press Analyze to read its document. This list is a first pass from the public feed, so check every requirement against the tender document.";
+  const head = `${items.length} open tender${items.length === 1 ? "" : "s"} matched against your saved profile`;
+  const rows = items.map((i) => {
+    const ref = realReference(i.referenceNumber);
+    const meta = [i.issuingDepartment || "Issuer not stated", ref ? `Ref ${ref}` : null].filter(Boolean);
+    const gaps = i.verdict === "unchecked" ? [] : i.gaps.slice(0, 2);
+    return { title: tidyTitle(i.title), meta, closes: `Closes ${sast(i.closingDate)} (${left(i.daysToClose)})`, v: VERDICT[i.verdict], gaps };
   });
-  lines.push("This is a first pass from the public feed. Open the tender document and check every requirement against it.");
-  lines.push(`Open TenderAgent: ${input.appUrl}`);
-  lines.push("");
-  lines.push(`You get this because you turned on the morning email. Stop it any time: ${input.unsubscribeUrl}`);
-  return { to: input.to, subject: `Your tender shortlist: ${items.length} to look at`, text: lines.join("\n"), headers: { "List-Unsubscribe": `<${input.unsubscribeUrl}>` } };
+  const text = [head, updatedText, ""];
+  rows.forEach((r, n) => {
+    text.push(`${n + 1}. ${r.title}`);
+    text.push(`   ${r.meta.join(" | ")}`);
+    text.push(`   ${r.closes}`);
+    text.push(`   ${r.v.label}${r.gaps.length ? ": " + r.gaps.join("; ") : ""}`);
+    text.push("");
+  });
+  if (anyUnchecked) text.push(note, "");
+  else text.push("This list is a first pass from the public feed. Check every requirement against the tender document.", "");
+  text.push(`Open TenderAgent: ${input.appUrl}`, "", `You get this because you turned on the morning email. Stop it any time: ${input.unsubscribeUrl}`);
+  const card = rows.map((r) => `
+<tr><td style="padding:14px 0;border-top:1px solid #e7e5df">
+  <div style="font-size:16px;font-weight:600;line-height:1.35;color:#14201c">${esc(r.title)}</div>
+  <div style="font-size:13px;color:#5f6b66;margin-top:3px">${esc(r.meta.join("  \xB7  "))}</div>
+  <div style="font-size:13px;color:#14201c;margin-top:3px">${esc(r.closes)}</div>
+  <div style="font-size:13px;font-weight:600;color:${r.v.color};margin-top:3px">${esc(r.v.label)}${r.gaps.length ? `<span style="font-weight:400;color:#5f6b66">: ${esc(r.gaps.join("; "))}</span>` : ""}</div>
+</td></tr>`).join("");
+  const html = `<!doctype html><html><body style="margin:0;background:#fbfaf7;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:20px 12px">
+<table role="presentation" width="100%" style="max-width:560px;background:#ffffff;border:1px solid #e7e5df;border-radius:10px" cellpadding="0" cellspacing="0"><tr><td style="padding:22px 24px">
+  <div style="font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:#0f7a4d;font-weight:600">TenderAgent</div>
+  <div style="font-size:20px;font-weight:700;color:#14201c;margin-top:4px">Your morning shortlist</div>
+  <div style="font-size:14px;color:#5f6b66;margin-top:4px">${esc(head)}.</div>
+  <div style="font-size:12px;color:#8a938f;margin-top:2px">${esc(updatedText)}</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px">${card}</table>
+  <div style="margin-top:6px;padding:12px;background:#f5f3ec;border-radius:8px;font-size:13px;line-height:1.5;color:#3b4742">${esc(anyUnchecked ? note : "This list is a first pass from the public feed. Check every requirement against the tender document.")}</div>
+  <div style="margin-top:18px"><a href="${esc(input.appUrl)}" style="display:inline-block;background:#0f7a4d;color:#fff;text-decoration:none;font-weight:600;font-size:14px;padding:10px 16px;border-radius:8px">Open TenderAgent</a></div>
+  <div style="margin-top:22px;font-size:12px;color:#8a938f;line-height:1.5">You get this because you turned on the morning email. <a href="${esc(input.unsubscribeUrl)}" style="color:#8a938f">Unsubscribe</a></div>
+</td></tr></table></td></tr></table></body></html>`;
+  return { to: input.to, subject: `Your tender shortlist: ${items.length} to look at`, text: text.join("\n"), html, headers: { "List-Unsubscribe": `<${input.unsubscribeUrl}>` } };
 }
 async function sendDigests(opts) {
   const allow = opts.allowlist ? new Set(opts.allowlist.map((a) => a.trim().toLowerCase())) : null;
@@ -2054,7 +2118,7 @@ function scheduleMorningDigest(run) {
   arm();
 }
 var page = (title, body) => `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;color:#14201C"><h1 style="font-size:1.3rem">${title}</h1>${body}</body>`;
-var esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+var esc2 = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 function registerMorningEmailRoutes(app2, deps) {
   const { foundation: foundation2 } = deps;
   const repo = foundation2.repos.profiles;
@@ -2092,7 +2156,7 @@ function registerMorningEmailRoutes(app2, deps) {
       res.status(400).type("html").send(page("Link not valid", "<p>This unsubscribe link is not valid. You can also switch the morning email off in TenderAgent, under Settings.</p>"));
       return;
     }
-    res.type("html").send(page("Stop the morning email?", `<form method="post" action="/api/unsubscribe"><input type="hidden" name="t" value="${esc(token)}"><button style="padding:.6rem 1rem;font-size:1rem">Yes, unsubscribe me</button></form>`));
+    res.type("html").send(page("Stop the morning email?", `<form method="post" action="/api/unsubscribe"><input type="hidden" name="t" value="${esc2(token)}"><button style="padding:.6rem 1rem;font-size:1rem">Yes, unsubscribe me</button></form>`));
   });
   app2.post("/api/unsubscribe", express.urlencoded({ extended: false, limit: "2kb" }), async (req, res) => {
     const token = String(req.body?.t || req.query.t || "");
@@ -2133,7 +2197,7 @@ var ResendEmailSender = class {
       const res = await this.fetchImpl("https://api.resend.com/emails", {
         method: "POST",
         headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ from: this.from, to: [message.to], subject: message.subject, text: message.text, ...message.headers ? { headers: message.headers } : {} }),
+        body: JSON.stringify({ from: this.from, to: [message.to], subject: message.subject, text: message.text, ...message.html ? { html: message.html } : {}, ...message.headers ? { headers: message.headers } : {} }),
         signal: AbortSignal.timeout(15e3)
       });
       const body = await res.json().catch(() => ({}));

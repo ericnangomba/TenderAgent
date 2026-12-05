@@ -15,6 +15,8 @@ export interface OutboundEmail {
   to: string;
   subject: string;
   text: string;
+  /** Optional HTML body. The plain text above is always kept as the alternative. */
+  html?: string;
   /** Extra mail headers, e.g. List-Unsubscribe. */
   headers?: Record<string, string>;
 }
@@ -63,7 +65,7 @@ export class ResendEmailSender implements EmailSender {
       const res = await this.fetchImpl('https://api.resend.com/emails', {
         method: 'POST',
         headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ from: this.from, to: [message.to], subject: message.subject, text: message.text, ...(message.headers ? { headers: message.headers } : {}) }),
+        body: JSON.stringify({ from: this.from, to: [message.to], subject: message.subject, text: message.text, ...(message.html ? { html: message.html } : {}), ...(message.headers ? { headers: message.headers } : {}) }),
         signal: AbortSignal.timeout(15_000),
       });
       const body: any = await res.json().catch(() => ({}));
