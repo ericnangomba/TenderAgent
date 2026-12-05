@@ -19,6 +19,8 @@
 import type { Express, Request, Response } from 'express';
 import type { Foundation } from './foundation';
 import { fetchSouthAfricanTenders } from '../services/serpDiscovery';
+import { profileForClient } from './fieldCrypto';
+import { buildMorningShortlist } from './morningShortlist';
 
 export interface TenderFeedDeps {
   foundation: Foundation;
@@ -89,5 +91,20 @@ export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): vo
       ? tenders.filter((t: any) => !t.tenantId || t.tenantId === req.auth!.tenantId)
       : tenders.filter((t: any) => !t.tenantId);
     res.json({ success: true, count: tenders.length, tenders });
+  });
+
+  // Morning shortlist: the caller's visible feed ranked against their saved
+  // company profile. Session required in every mode - it reads the tenant's
+  // profile, so anonymous callers get 401 exactly like /api/profile.
+  // Computed fresh from the latest feed on each open ("Nightlist" v1), so a
+  // tenant always sees last night's sync ranked with the current profile.
+  app.get('/api/shortlist', foundation.requireAuth, async (req: Request, res: Response) => {
+    const stored = await foundation.repos.profiles.get(req.auth!.tenantId);
+    const profile = stored ? profileForClient(foundation.config.profileFieldKey, stored.profile) : {};
+    const tenders = Array.from(store.values()).filter(
+      (t: any) => !t.tenantId || t.tenantId === req.auth!.tenantId
+    );
+    const items = buildMorningShortlist(tenders, profile as any, new Date());
+    res.json({ success: true, count: items.length, items, generatedAt: new Date().toISOString() });
   });
 }

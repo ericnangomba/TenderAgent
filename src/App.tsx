@@ -319,6 +319,7 @@ export default function App() {
           {safeTab === 'discovery' && (
             <TenderDiscovery
               onSelectTenderForAnalysis={handleSelectTenderFromDiscovery}
+              signedIn={Boolean(auth)}
               isDarkMode={isDarkMode}
             />
           )}
