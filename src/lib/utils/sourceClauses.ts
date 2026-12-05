@@ -47,10 +47,11 @@ interface Segment { text: string; page?: number }
 
 function segments(text: string): Segment[] {
   const out: Segment[] = [];
-  let page: number | undefined;
+  // The extractor prints "-- N of M --" as a page footer, so text before the first one is page 1.
+  let page: number | undefined = /^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/m.test(text) ? 1 : undefined;
   for (const line of text.split('\n')) {
     const m = PAGE_MARKER.exec(line);
-    if (m) { page = Number(m[1]); continue; }
+    if (m) { page = Number(m[1]) + 1; continue; } // marker is a page footer: what follows is the next page
     const trimmed = line.trim();
     if (!trimmed) continue;
     // Split a line into sentences without breaking on list semicolons or "6.1".

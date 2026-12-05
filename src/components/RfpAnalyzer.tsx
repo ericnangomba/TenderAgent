@@ -5,6 +5,7 @@ import {
   AlertCircle, Sparkles, Terminal, FileCode, Check, ShieldCheck, FileSearch
 , MinusCircle } from 'lucide-react';
 import { findSourceClauses, ClauseKey } from '../lib/utils/sourceClauses';
+import { findExtraRequirements } from '../lib/utils/extraRequirements';
 import { ITender, IUserProfile, ISentrySpanRecord, IBidResponseSkeleton } from '../lib/types/tender';
 
 interface RfpAnalyzerProps {
@@ -228,7 +229,18 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
       if (data.success) {
         setTraceLogs(data.traceLogs || []);
         setSpans(data.spans || []);
-        setExtractedData(data.tender);
+        // Tender picked from the live portal feed: its own record is the truth for
+        // title, department, category, province and closing date.
+        const f: any = initialSelectedTender;
+        setExtractedData(f?.fromFeed ? {
+          ...data.tender,
+          title: f.title || data.tender.title,
+          referenceNumber: f.referenceNumber || data.tender.referenceNumber,
+          issuingDepartment: f.issuingDepartment || data.tender.issuingDepartment,
+          category: f.category || data.tender.category,
+          province: f.province || data.tender.province,
+          closingDate: f.closingDate || data.tender.closingDate
+        } : data.tender);
         setActiveSkeleton(data.skeleton);
         setUsedEngine(typeof data.usedModel === 'string' && data.usedModel ? data.usedModel : null);
         onAnalysisComplete?.();
@@ -287,6 +299,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
       </div>
     );
   };
+  const extras: import('../lib/utils/extraRequirements').ExtraRequirement[] = extractedData ? (extractedData.extraRequirements ?? findExtraRequirements(extractedData.rawTextExcerpt || '')) : [];
   const isCsdOk = Boolean(userProfile.csdNumber);
   const isSarsOk = Boolean(userProfile.taxComplianceStatusPin);
   const isBbbeeOk = Boolean(userProfile.bbbeeLevel >= 1 && userProfile.bbbeeLevel <= 4);
@@ -817,6 +830,24 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
                   </div>
                   {listed?.coida && renderProof('coida','COIDA requirement')}
                 </div>
+
+                {extras.length > 0 && (
+                  <div className="pt-3 space-y-2" data-testid="extra-requirements">
+                    <h5 className={`text-xs font-semibold ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>Also found in this document</h5>
+                    {extras.map(x => (
+                      <div key={x.key} className={`rounded border p-2.5 text-xs ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+                        <div className="flex items-start justify-between gap-2">
+                          <span className={`font-medium ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>{x.label}</span>
+                          {x.detail && <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-800 border border-sky-300 text-right">{x.detail}</span>}
+                        </div>
+                        <blockquote className={`mt-1.5 border-l-2 border-emerald-500 pl-2.5 text-[11px] leading-relaxed ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
+                          <span className="italic break-words">"{x.quote}"</span>
+                          <div className="mt-0.5 text-[10px] text-slate-500">{x.page ? `Page ${x.page}` : 'Page not available'}</div>
+                        </blockquote>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Right: Allocation Evaluation Point Splits & SME Compliance Status */}
@@ -878,7 +909,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
 
                     <div className={`flex items-center gap-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
                       {!listed?.bbbee ? <MinusCircle className="w-3.5 h-3.5 text-slate-400" /> : isBbbeeOk ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> : <AlertCircle className="w-3.5 h-3.5 text-amber-500" />}
-                      <span>B-BBEE: {!listed?.bbbee ? 'Not listed by this tender' : `Level ${userProfile.bbbeeLevel} (${userProfile.bbbeeType})`}</span>
+                      <span>B-BBEE: {!listed?.bbbee ? 'Not listed by this tender' : userProfile.bbbeeLevel >= 1 ? `Level ${userProfile.bbbeeLevel} (${userProfile.bbbeeType})` : 'Not set in your profile'}</span>
                     </div>
 
                     <div className={`flex items-center gap-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>

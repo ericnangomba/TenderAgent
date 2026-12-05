@@ -209,7 +209,7 @@ export default function App() {
   // eTenders portal and read it. If the portal lists none, or it cannot be
   // read, say so plainly and fall back to the short description only.
   const handleSelectTenderFromDiscovery = async (tender: Partial<ITender> & { documentCount?: number }) => {
-    const base = buildSelectedTender(tender);
+    const base = { ...buildSelectedTender(tender), fromFeed: tender.documentCount !== undefined };
     setSelectedTender(base);
     setActiveTab('analyzer');
     if (!tender.referenceNumber) { setAnalyzerNotice(null); return; }
