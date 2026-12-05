@@ -945,7 +945,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
             </div>
 
             {/* Bottom Actions Row */}
-            <div className={`pt-4 border-t flex flex-col sm:flex-row items-center justify-between gap-3 ${isDarkMode ? 'border-slate-800' : 'border-slate-200'
+            <div className={`pt-4 border-t flex flex-col lg:flex-row lg:items-center justify-between gap-3 ${isDarkMode ? 'border-slate-800' : 'border-slate-200'
               }`}>
               <div className="flex items-center gap-2 text-xs text-slate-500">
                 <ShieldCheck className="w-4 h-4 text-emerald-600" />
@@ -953,13 +953,13 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
                 {usedEngine && <span className="block mt-1">Analysis engine reported by the server: {usedEngine}</span>}
               </div>
 
-              <div className="flex items-center gap-3 w-full sm:w-auto">
+              <div className="flex flex-wrap items-stretch gap-3 w-full lg:w-auto lg:shrink-0">
                 <button
                   onClick={() => onSwitchToCalculator(
                     extractedData.evaluationCriteria?.preferencePointsSystem === '90/10' ? '90/10' : '80/20',
                     extractedData.title
                   )}
-                  className={`px-4 py-2 text-xs font-medium rounded-lg border transition-colors flex-1 sm:flex-none text-center ${isDarkMode
+                  className={`px-4 py-2 text-xs font-medium rounded-lg border transition-colors flex-1 lg:flex-none text-center ${isDarkMode
                       ? 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
                       : 'bg-slate-100 border-slate-300 text-slate-700 hover:bg-slate-200'
                     }`}
@@ -972,7 +972,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
 
                 <button
                   onClick={() => onOpenSkeleton(activeSkeleton || SAMPLE_TENDERS[0] as any)}
-                  className="px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-sm shadow-emerald-900/30 flex-1 sm:flex-none"
+                  className="px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-sm shadow-emerald-900/30 flex-1 lg:flex-none min-w-0 text-center"
                 >
                   <FileCode className="w-3.5 h-3.5" />
                   <span>Download Draft Bid Response Skeleton (.doc)</span>
