@@ -34,7 +34,11 @@ export interface ITender {
   rawTextExcerpt?: string;
   /** Verbatim passage (and page, when known) behind each reported requirement. */
   sourceClauses?: import('../utils/sourceClauses').SourceClauseMap;
+  /** Municipal accounts, functionality, bid validity, insurance and forms, each with the passage and page. */
+  extraRequirements?: import('../utils/extraRequirements').ExtraRequirement[];
   scrapedSource?: string;
+  /** Selected from the live portal feed: title, department, category and closing date come from the portal record, not guessed from text. */
+  fromFeed?: boolean;
   createdAt: string | Date;
 }
 

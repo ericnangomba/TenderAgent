@@ -24,7 +24,7 @@ test('items absent from the text get no clause (nothing invented)', () => {
 });
 
 test('obligation sentence wins over a passing mention; page markers are honoured', () => {
-  const text = 'Page one intro mentions CSD in passing.\n\n-- 2 of 3 --\nBidders must submit a valid CSD report with the bid.';
+  const text = 'Page one intro mentions CSD in passing.\n\n-- 1 of 3 --\nBidders must submit a valid CSD report with the bid.';
   const c = findSourceClauses(text).csd!;
   assert.match(c.clause, /must submit/);
   assert.equal(c.page, 2);

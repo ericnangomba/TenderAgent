@@ -186,6 +186,14 @@ export function portalDocuments(list: any): { title: string; url: string }[] {
   return out;
 }
 
+/** Up to 200 characters, cut at a word boundary with an ellipsis, never mid-word. */
+export function shortTitle(text: string, max = 200): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const sp = cut.lastIndexOf(' ');
+  return `${(sp > 80 ? cut.slice(0, sp) : cut).replace(/[\s,;:-]+$/, '')}...`;
+}
+
 export function mapPortalRow(row: any, now: Date): OcdsTenderRecord | null {
   if (!row || row.id == null) return null;
   const closing = portalDateToIso(row.closing_Date);
@@ -193,7 +201,7 @@ export function mapPortalRow(row: any, now: Date): OcdsTenderRecord | null {
   const description = clean(row.description);
   const ref = clean(row.tender_No) || String(row.id);
   return {
-    title: description.slice(0, 160) || `Tender ${ref}`,
+    title: shortTitle(description) || `Tender ${ref}`,
     referenceNumber: ref,
     issuingDepartment: clean(row.department) || clean(row.organ_of_State),
     closingDate: closing,

@@ -1,3 +1,4 @@
+import { detectCidbGrade, detectPointsSystem } from '../utils/extraRequirements';
 import { DOCUMENT_REDACTION_NOTICE } from '../utils/privacyCopy';
 import * as Sentry from '@sentry/node';
 import { GoogleGenAI } from '@google/genai';
@@ -6,6 +7,7 @@ import { redactPii } from '../utils/redactPii';
 import { ISentrySpanRecord, IBidResponseSkeleton, IUserProfile, IOpenLlmConfig } from '../types/tender';
 import { generateBidResponseSkeleton } from '../utils/skeletonGenerator';
 import { findSourceClauses } from '../utils/sourceClauses';
+import { findExtraRequirements } from '../utils/extraRequirements';
 import { isRawPdfString, parseRawPdfString } from '../services/documentParser';
 
 // Initialize Sentry tracing if DSN provided or configure local tracing harness
@@ -297,23 +299,18 @@ ${rawText.slice(0, 10000)}`;
   const csdMatch = /CSD|CENTRAL SUPPLIER DATABASE|MAAA/i.test(rawText);
   const sarsMatch = /SARS|TAX COMPLIANCE|TCS PIN|TAX PIN/i.test(rawText);
   const bbbeeMatch = /B-BBEE|BBBEE|BROAD-BASED BLACK ECONOMIC|SWORN AFFIDAVIT/i.test(rawText);
-  const coidaMatch = /COIDA|COMPENSATION COMMISSIONER|LETTER OF GOOD STANDING|FEM/i.test(rawText);
+  const coidaMatch = /COIDA|COMPENSATION COMMISSIONER|LETTER OF GOOD STANDING|\bFEM\b/i.test(rawText);
   const briefingMatch = /COMPULSORY|BRIEFING SESSION|SITE MEETING|CLARIFICATION MEETING/i.test(rawText);
   const subcontractMatch = /30%|SUBCONTRACTING|DESIGNATED GROUP|TARGETED ENTERPRISES/i.test(rawText);
 
   // CIDB grading detection
-  const cidbMatch = rawText.match(/\b([1-9][A-Z]{2}(?:\s*PE)?)\b/i);
-  const cidbGrading = cidbMatch ? cidbMatch[1].toUpperCase() : undefined;
+  // A grade counts only when a real CIDB class sits next to CIDB wording ("2ND", "8GB" never match).
+  const cidbGrading = detectCidbGrade(rawText) || undefined;
 
   // Points system detection: set only when the tender text states it.
   // Unknown must never silently become 80/20 - the bidder confirms the
   // system from the tender document.
-  let points: '80/20' | '90/10' | undefined;
-  if (/90\/10|90\s*\/\s*10|FIFTY MILLION|R50,?000,?000/i.test(rawText)) {
-    points = '90/10';
-  } else if (/80\/20|80\s*\/\s*20/i.test(rawText)) {
-    points = '80/20';
-  }
+  const points: '80/20' | '90/10' | undefined = detectPointsSystem(rawText).system || undefined;
 
   // Reference extraction: require an explicit separator before the token and
   // at least one digit in it, so narrative words are never captured as a ref.
@@ -582,6 +579,7 @@ export async function executeRfpPipeline({
     rawTextExcerpt: sanitizedText.slice(0, 2000),
     // Verbatim passages (from the redacted text) behind each reported requirement.
     sourceClauses: findSourceClauses(sanitizedText),
+    extraRequirements: findExtraRequirements(sanitizedText),
     createdAt: new Date()
   };
 
