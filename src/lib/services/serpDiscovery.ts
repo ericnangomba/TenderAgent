@@ -1,4 +1,3 @@
-import { getJson } from 'serpapi';
 import { IDiscoveredLead } from '../types/tender';
 
 /**
@@ -25,60 +24,18 @@ export async function fetchSouthAfricanTenders(query?: string, province?: string
 }> {
   const allowSerpApi = options.allowSerpApi === true;
   let leads: IDiscoveredLead[] = [];
-  let serpApiConsumed = false;
-  let source = allowSerpApi
-    ? 'Web search for public tender notices (not a direct etenders.gov.za sync)'
+  const serpApiConsumed = false;
+  const source = allowSerpApi
+    ? 'No live tender source is connected yet'
     : 'No live tender feed on this plan (live lookup is reserved for paying customers)';
 
   // No live etenders.gov.za sync exists yet: the portal is never read, so the
   // result is never labelled as the live portal. (A past version probed one
   // portal record and flipped a "live" flag without importing anything.)
 
-  // 2. SerpApi fallback if key is configured (Node environment).
-  //    Paid credits: only ever consumed when allowSerpApi was proven above.
-  const apiKey = allowSerpApi && typeof process !== 'undefined' ? process.env?.SERPAPI_API_KEY : undefined;
-  if (apiKey && apiKey !== 'MY_SERPAPI_KEY') {
-    try {
-      const q = query ? `${query} site:gov.za "tender" "CSD"` : 'site:gov.za "tender" OR "RFP" "closing date" "CSD"';
-      const searchResults = await getJson({
-        engine: 'google',
-        q,
-        gl: 'za',
-        hl: 'en',
-        api_key: apiKey
-      });
-
-      const serpLeads: IDiscoveredLead[] = (searchResults.organic_results || []).map((item: any, idx: number) => {
-        const title = item.title || 'South African Public Sector RFP';
-        const snippet = item.snippet || '';
-        const isCidb = snippet.match(/([1-9][A-Z]{2})/i);
-
-        return {
-          id: 'serp-' + idx,
-          title,
-          referenceNumber: `SA-GOV-2026-${100 + idx}`,
-          department: item.displayed_link || 'South African Organ of State',
-          closingDate: new Date(Date.now() + (14 + idx * 3) * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
-          province: province || 'National / South Africa',
-          category: snippet.toLowerCase().includes('construction') || snippet.toLowerCase().includes('road') ? 'Civil & Construction' : 'ICT & Technology',
-          budgetEst: 'Tender Envelope Quotation',
-          link: item.link,
-          snippet,
-          source: 'SerpApi Live Google South Africa',
-          csdMandatory: true,
-          cidbGrading: isCidb ? isCidb[1].toUpperCase() : undefined,
-          rawSampleText: `${title}\n${snippet}\nSource: ${item.link}`
-        };
-      });
-
-      if (serpLeads.length > 0) {
-        leads = [...leads, ...serpLeads];
-        serpApiConsumed = true;
-      }
-    } catch (err: any) {
-      console.warn('[SerpApi] Live query fallback:', err.message);
-    }
-  }
+  // No paid web-search leads: search hits carry no real reference number or
+  // closing date, and this code used to invent both. Until a real source is
+  // wired in, the paid path returns an honest empty feed too.
 
   // 3. Filtering
   let filtered = leads;

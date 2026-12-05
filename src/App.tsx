@@ -19,7 +19,6 @@ import { PwaInstallPrompt } from './components/PwaInstallPrompt';
 import { SwUpdatePrompt } from './components/SwUpdatePrompt';
 import { ViewErrorBoundary } from './components/ViewErrorBoundary';
 import { IUserProfile, ITender, IBidResponseSkeleton, ISentrySpanRecord } from './lib/types/tender';
-import { SAMPLE_TENDERS } from './lib/data/sampleTenders';
 import { generateBidResponseSkeleton } from './lib/utils/skeletonGenerator';
 
 import { toolsAvailable, accessGuidance, type WorkspaceAccount } from './lib/access/workspaceAccess';
@@ -195,7 +194,9 @@ export default function App() {
     if (skeleton && skeleton.sections) {
       setActiveSkeleton(skeleton);
     } else {
-      const generated = generateBidResponseSkeleton(selectedTender || SAMPLE_TENDERS[0], userProfile);
+      // No analysed tender and no selected tender: nothing real to build from.
+      if (!selectedTender) return;
+      const generated = generateBidResponseSkeleton(selectedTender, userProfile);
       setActiveSkeleton(generated);
     }
     setIsSkeletonModalOpen(true);

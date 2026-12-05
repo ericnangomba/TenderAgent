@@ -8,7 +8,7 @@ import { createMemoryRepos } from '../src/lib/server/repos/memory';
 import { MockBillingProvider } from '../src/lib/server/billing';
 import { fetchSouthAfricanTenders } from '../src/lib/services/serpDiscovery';
 import { registerTenderFeedRoutes } from '../src/lib/server/tenderFeed';
-import { SAMPLE_TENDERS } from '../src/lib/data/sampleTenders';
+import { SAMPLE_TENDERS } from './fixtures/sampleTenders';
 import { encryptProfileFields, decryptProfileFields, profileForClient, prepareProfileSave } from '../src/lib/server/fieldCrypto';
 
 export const TEST_SECRET = 'test-webhook-secret';

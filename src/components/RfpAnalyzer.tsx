@@ -4,7 +4,6 @@ import {
   ChevronRight, Building, Calendar, DollarSign, Award, CheckCircle2,
   AlertCircle, Sparkles, Terminal, FileCode, Check, ShieldCheck, FileSearch
 , MinusCircle } from 'lucide-react';
-import { SAMPLE_TENDERS } from '../lib/data/sampleTenders';
 import { findSourceClauses, ClauseKey } from '../lib/utils/sourceClauses';
 import { ITender, IUserProfile, ISentrySpanRecord, IBidResponseSkeleton } from '../lib/types/tender';
 
@@ -29,9 +28,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
   initialSelectedTender,
   isDarkMode = false
 }) => {
-  const [selectedPresetIndex, setSelectedPresetIndex] = useState<number>(0);
   const [analysisError, setAnalysisError] = useState('');
-  const [showSamples, setShowSamples] = useState<boolean>(false);
   const [rawText, setRawText] = useState<string>(initialSelectedTender?.rawTextExcerpt || '');
   const [referenceId, setReferenceId] = useState<string>(initialSelectedTender?.referenceNumber || '');
   const [isUploading, setIsUploading] = useState<boolean>(false);
@@ -73,14 +70,6 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
 
   // Detect raw PDF binary stream
   const isRawPdfStream = rawText.trim().startsWith('%PDF-') || (rawText.includes('%PDF-') && rawText.includes('endobj'));
-
-  const handleSelectPreset = (idx: number) => {
-    setSelectedPresetIndex(idx);
-    const preset = SAMPLE_TENDERS[idx];
-    setRawText(preset.rawTextExcerpt || '');
-    setReferenceId(preset.referenceNumber);
-    setPdfMeta(null);
-  };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -322,7 +311,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
 
           <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={() => userProfile && onOpenSkeleton(activeSkeleton || SAMPLE_TENDERS[0] as any)}
+              onClick={() => userProfile && onOpenSkeleton(activeSkeleton as any)}
               disabled={!extractedData && !activeSkeleton}
               className={`px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors flex items-center gap-1.5 ${extractedData || activeSkeleton
                   ? 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm shadow-emerald-900/30'
@@ -359,45 +348,6 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
             </p>
 
             <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">Use public or synthetic documents only. Confirm every requirement against the source tender document.</p>
-            {/* Sample tenders: optional, clearly labeled, collapsed by default */}
-            <div className="mb-4">
-              <button
-                type="button"
-                onClick={() => setShowSamples(v => !v)}
-                className={`text-xs font-medium flex items-center gap-1.5 ${isDarkMode ? 'text-slate-300 hover:text-white' : 'text-slate-600 hover:text-slate-900'}`}
-              >
-                <ChevronRight className={`w-3.5 h-3.5 transition-transform ${showSamples ? 'rotate-90' : ''}`} />
-                No document handy? Try a sample tender
-                <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 border border-amber-200 font-bold">SAMPLES</span>
-              </button>
-              {showSamples && (
-              <div className="grid grid-cols-2 gap-2 text-xs mt-2">
-                {SAMPLE_TENDERS.map((preset, idx) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => handleSelectPreset(idx)}
-                    className={`p-2.5 rounded-lg text-left transition-all border ${selectedPresetIndex === idx
-                        ? isDarkMode
-                          ? 'bg-emerald-950/40 border-emerald-700/80 text-emerald-300 shadow-sm'
-                          : 'bg-emerald-50/80 border-emerald-300 text-emerald-900 shadow-sm'
-                        : isDarkMode
-                          ? 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-                          : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300'
-                      }`}
-                  >
-                    <div className="font-semibold text-[11px] truncate">{preset.referenceNumber}</div>
-                    <div className={`text-[10px] ${isDarkMode ? 'text-slate-400' : 'text-slate-500'} truncate`}>
-                      {preset.issuingDepartment.split('(')[0]}
-                    </div>
-                    <div className={`text-[9px] ${isDarkMode ? 'text-slate-500' : 'text-slate-400'} mt-1`}>
-                      {preset.evaluationCriteria.preferencePointsSystem} · {preset.category}
-                    </div>
-                  </button>
-                ))}
-              </div>
-              )}
-            </div>
 
             {/* File Upload Drag/Drop Box */}
             <div className={`border border-dashed rounded-lg p-3.5 mb-3 text-center transition-colors ${isDarkMode
@@ -971,7 +921,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
                 </button>
 
                 <button
-                  onClick={() => onOpenSkeleton(activeSkeleton || SAMPLE_TENDERS[0] as any)}
+                  onClick={() => onOpenSkeleton(activeSkeleton as any)}
                   className="px-4 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-sm shadow-emerald-900/30 flex-1 lg:flex-none min-w-0 text-center"
                 >
                   <FileCode className="w-3.5 h-3.5" />

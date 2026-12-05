@@ -1,4 +1,4 @@
-import { ITender } from '../types/tender';
+import { ITender } from '../../src/lib/types/tender';
 
 export const SAMPLE_TENDERS: ITender[] = [
   // 1. Live Western Cape Tender: Personnel Recruitment Advertisements
