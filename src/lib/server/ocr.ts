@@ -36,7 +36,7 @@ export function ocrAvailable(): boolean {
   try { return fs.existsSync(path.join(modelDir(), 'eng.traineddata.gz')); } catch { return false; }
 }
 
-export async function ocrPdf(data: Uint8Array, opts: { maxPages?: number; budgetMs?: number } = {}): Promise<OcrResult> {
+export async function ocrPdf(data: Uint8Array, opts: { maxPages?: number; budgetMs?: number; onProgress?: (pagesRead: number, totalPages: number) => void } = {}): Promise<OcrResult> {
   if (busy) throw new OcrBusyError();
   busy = true;
   const started = Date.now();
@@ -48,6 +48,7 @@ export async function ocrPdf(data: Uint8Array, opts: { maxPages?: number; budget
     const { createWorker } = await import('tesseract.js');
     const info: any = await parser.getInfo();
     const totalPages: number = info.total || info.pages?.length || 1;
+    opts.onProgress?.(0, Math.min(totalPages, maxPages));
     worker = await createWorker('eng', 1, { langPath: modelDir(), gzip: true, cacheMethod: 'none' } as any);
     const parts: string[] = [];
     let pagesRead = 0;
@@ -60,6 +61,7 @@ export async function ocrPdf(data: Uint8Array, opts: { maxPages?: number; budget
       parts.push(String(out.text || '').trim());
       parts.push(`-- ${p} of ${totalPages} --`);
       pagesRead++;
+      opts.onProgress?.(pagesRead, Math.min(totalPages, maxPages));
     }
     const text = parts.filter(Boolean).join('\n').replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     return { text, pagesRead, totalPages, stoppedEarly: pagesRead < totalPages };

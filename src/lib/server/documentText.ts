@@ -20,7 +20,7 @@ export interface DocumentText {
 const MIN_TEXT = 40;
 const isPdf = (b: Uint8Array) => b.length > 5 && Buffer.from(b.subarray(0, 5)).toString('latin1') === '%PDF-';
 
-export async function readDocumentText(buf: Buffer, opts: { allowOcr?: boolean } = {}): Promise<DocumentText> {
+export async function readDocumentText(buf: Buffer, opts: { allowOcr?: boolean; ocr?: { budgetMs?: number; onProgress?: (pagesRead: number, totalPages: number) => void } } = {}): Promise<DocumentText> {
   if (isPdf(buf)) {
     const parsed = await extractTextFromPdf(buf);
     const text = (parsed.text || '').trim();
@@ -30,7 +30,7 @@ export async function readDocumentText(buf: Buffer, opts: { allowOcr?: boolean }
     if (opts.allowOcr === false) return { ok: false, failure: 'no_text', detail: 'scanned PDF' };
     if (!ocrAvailable()) return { ok: false, failure: 'ocr_unavailable' };
     try {
-      const o = await ocrPdf(new Uint8Array(buf));
+      const o = await ocrPdf(new Uint8Array(buf), opts.ocr || {});
       const ocrReal = o.text.replace(/^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/gm, '').trim();
       if (ocrReal.length < MIN_TEXT) return { ok: false, failure: 'no_text', detail: 'OCR found no readable text' };
       return { ok: true, kind: 'pdf-ocr', text: o.text, pageCount: o.totalPages, ocr: { pagesRead: o.pagesRead, totalPages: o.totalPages, stoppedEarly: o.stoppedEarly } };

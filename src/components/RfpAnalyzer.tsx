@@ -46,6 +46,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
   const [activeSkeleton, setActiveSkeleton] = useState<IBidResponseSkeleton | null>(null);
 
   const [isParsingPdf, setIsParsingPdf] = useState<boolean>(false);
+  const [parseStatus, setParseStatus] = useState<string>('');
   const [pdfMeta, setPdfMeta] = useState<{ pageCount?: number; title?: string; reference?: string; dept?: string } | null>(null);
   const [activeModel, setActiveModel] = useState<string>('gemma2:latest');
   const [activeProvider, setActiveProvider] = useState<string>('ollama');
@@ -97,24 +98,51 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
           }
           const base64Data = window.btoa(binary);
 
-          const ctl = new AbortController();
-          const timer = window.setTimeout(() => ctl.abort(), 60000);
-          let res: Response;
-          try {
-            res = await fetch('/api/parse-document', {
+          // Upload starts a background job, so a long scan is not cut off by the web host.
+          const failMsg = (status: number) => status === 413 ? 'This file is too large to upload. Paste the tender text below instead.'
+            : status === 401 ? 'Your session has ended. Sign in again, then retry.'
+            : status === 429 ? 'The server is busy reading other documents. Try again in a minute.'
+            : `The server could not read this file (error ${status}). Paste the tender text below instead.`;
+          setParseStatus('Uploading...');
+          const startRes = await fetch('/api/parse-jobs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ base64Data, filename: file.name })
+          });
+          const startBody: any = await startRes.json().catch(() => ({}));
+          let parsed: any;
+          if (startRes.status === 404 || startRes.status === 405) {
+            // Server without background reading yet: use the direct call (short scans only).
+            setParseStatus('Reading the document...');
+            const direct = await fetch('/api/parse-document', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ base64Data, filename: file.name }),
-              signal: ctl.signal
+              body: JSON.stringify({ base64Data, filename: file.name })
             });
-          } finally { window.clearTimeout(timer); }
-          const parsed = await res.json().catch(() => ({
-            success: false,
-            error: res.status === 413 ? 'This file is too large to upload. Paste the tender text below instead.'
-              : res.status === 401 ? 'Your session has ended. Sign in again, then retry.'
-              : res.status === 504 || res.status === 502 ? 'Reading this file took too long. Paste the tender text below instead, or try a smaller file.'
-              : `The server could not read this file (error ${res.status}). Paste the tender text below instead.`
-          }));
+            parsed = await direct.json().catch(() => ({ success: false, error: failMsg(direct.status) }));
+          } else if (!startRes.ok || !startBody.jobId) {
+            parsed = { success: false, error: startRes.status === 429 && startBody.error && startBody.error !== 'server_busy' ? startBody.error : failMsg(startRes.status) };
+          } else {
+            const deadline = Date.now() + 6 * 60_000;
+            let misses = 0;
+            for (;;) {
+              await new Promise(r => setTimeout(r, 1500));
+              if (Date.now() > deadline) { parsed = { success: false, error: 'Reading this file took too long. Paste the tender text below instead, or try a smaller file.' }; break; }
+              let pr: Response;
+              try { pr = await fetch(`/api/parse-jobs/${startBody.jobId}`, { cache: 'no-store' }); misses = 0; }
+              catch { if (++misses > 5) { parsed = { success: false, error: 'Lost the connection while reading the file. Check your connection and retry.' }; break; } continue; }
+              const body: any = await pr.json().catch(() => ({}));
+              if (!pr.ok) { parsed = { success: false, error: pr.status === 404 ? 'The reading job expired. Upload the file again.' : failMsg(pr.status) }; break; }
+              if (body.status === 'running') {
+                const g = body.progress || {};
+                setParseStatus(g.phase === 'waiting' ? 'Waiting for another scan to finish...'
+                  : g.totalPages ? `Reading scanned pages: ${g.pagesRead} of ${g.totalPages}` : 'Reading the document...');
+                continue;
+              }
+              parsed = body.status === 'done' ? body.result : { success: false, error: body.error };
+              break;
+            }
+          }
           if (parsed.success && parsed.text) {
             setRawText(parsed.text);
             setPdfMeta({
@@ -132,11 +160,9 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
           }
         } catch (err: any) {
           console.error('[Analyzer] PDF parsing error:', err);
-          setUploadNote(err?.name === 'AbortError'
-            ? 'Reading this file took too long. Paste the tender text below instead, or try a smaller file.'
-            : 'The file could not be uploaded. Check your connection and retry, or paste the tender text below.');
+          setUploadNote('The file could not be uploaded. Check your connection and retry, or paste the tender text below.');
         } finally {
-          setIsParsingPdf(false);
+          setIsParsingPdf(false); setParseStatus('');
         }
       };
       reader.readAsArrayBuffer(file);
@@ -403,7 +429,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
                 {isParsingPdf ? (
                   <div className="flex flex-col items-center justify-center py-1">
                     <RefreshCw className="w-5 h-5 text-emerald-500 animate-spin mb-1" />
-                    <span className="text-xs font-semibold text-emerald-600">Extracting text & metadata from PDF binary...</span>
+                    <span className="text-xs font-semibold text-emerald-600">{parseStatus || 'Reading the document...'}</span>
                   </div>
                 ) : (
                   <>

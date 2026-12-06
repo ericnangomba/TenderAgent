@@ -25,6 +25,7 @@ import { createFoundation } from './src/lib/server/foundation';
 import { loadConfig, assertSafeConfig } from './src/lib/server/config';
 import { createStoreRepos } from './src/lib/server/repos';
 import { activateApprovedBetaAccounts } from './src/lib/server/betaActivation';
+import { registerParseJobRoutes } from './src/lib/server/parseJobs';
 const foundationConfig = loadConfig();
 // Fail closed before opening any store connection (e.g. STORE=postgres
 // without DATABASE_URL must never attempt a localhost connection).
@@ -389,6 +390,7 @@ app.post('/api/parse-document', heavyOpLimiter, async (req: Request, res: Respon
     res.status(500).json({ success: false, error: err.message || 'Failed to parse document' });
   }
 });
+
 
 // Tender feed (sync + tenant-aware listing) - shared implementation with the
 // test harness so route security is exercised against the real handlers.
