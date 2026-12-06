@@ -30,9 +30,18 @@ export const AdminDashboard: React.FC<{ onOpenAccount?: () => void }> = ({ onOpe
 
   useEffect(() => {
     fetch('/api/admin/overview')
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`overview ${r.status}`))))
+      .then(async (r) => {
+        if (r.ok) return r.json();
+        const body = await r.json().catch(() => ({}));
+        throw new Error(body?.error ? `${r.status} ${body.error}` : `${r.status}`);
+      })
       .then((d) => setOverview(d.overview))
-      .catch(() => setError('Current operator statistics are unavailable. Refresh to retry.'));
+      .catch((e) => {
+        const why = String(e?.message || '');
+        setError(/mfa_verification_required/.test(why)
+          ? 'Two-factor sign-in is required. Sign out, then sign in again and enter your authenticator code.'
+          : `Current operator statistics are unavailable (${why || 'network'}). Refresh to retry.`);
+      });
     fetch('/api/health')
       .then((r) => r.json())
       .then(setHealth)

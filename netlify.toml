@@ -5,6 +5,13 @@
 [build.processing]
   skip_processing = true
 
+# The old address now forwards everything to the custom domain.
+[[redirects]]
+  from = "https://tenderagent1.netlify.app/*"
+  to = "https://tenderagent.jertinetech.co.za/:splat"
+  status = 301
+  force = true
+
 # API reverse proxy: the browser only ever talks to this site first-party.
 # /api/* is forwarded to the private backend over its Tailscale Funnel HTTPS
 # address, so session cookies stay SameSite=Lax first-party and no CORS or
