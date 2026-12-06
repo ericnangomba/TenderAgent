@@ -16,6 +16,8 @@ import type { FeedStatus } from './ocdsSync';
 import { profileForClient } from './fieldCrypto';
 import { buildMorningShortlist } from './morningShortlist';
 import { sendDigests, type DigestRecipient } from './shortlistEmail';
+import { entitlementStatus } from './entitlement';
+import { getPlan } from './config';
 
 const b64 = (s: string | Buffer) => Buffer.from(s).toString('base64url');
 
@@ -61,6 +63,21 @@ export interface MorningEmailDeps {
   allowlist?: string[];
 }
 
+/**
+ * Paying client = an ACTIVE entitlement on a plan that costs money. Free
+ * accounts, beta cohort (test_cohort), past_due, cancelled and lapsed accounts
+ * are not. Our own database decides, never the client.
+ */
+export async function isPayingAccount(foundation: Foundation, tenantId: string, now: Date = new Date()): Promise<boolean> {
+  const ent = await foundation.repos.entitlements.get(tenantId);
+  if (!ent || entitlementStatus(ent, foundation.config, now) !== 'active') return false;
+  const plan = getPlan(ent.planId, foundation.config.plans);
+  return !!plan && plan.priceCentsZAR > 0;
+}
+
+const onAllowlist = (deps: { allowlist?: string[] }, email: string) =>
+  !!deps.allowlist?.some(a => a.toLowerCase() === email.toLowerCase());
+
 export const MAX_FEED_AGE_MS = 30 * 60 * 60 * 1000;
 
 export async function runMorningDigest(deps: MorningEmailDeps, now: Date = new Date()) {
@@ -77,9 +94,13 @@ export async function runMorningDigest(deps: MorningEmailDeps, now: Date = new D
   const rows = await repo.listMorningEmailOptIns();
   const tenders = Array.from(store.values());
   const recipients: (DigestRecipient & { tenantId: string })[] = [];
+  let notPaid = 0;
   for (const row of rows) {
     const me = (row.profile as any).morningEmail;
     if (!me?.optedIn || typeof me.email !== 'string' || !me.email || me.lastSentDay === today) continue;
+    // Paid clients only. The allowlist is Eric's explicit test list and is the
+    // one exemption; once it is removed, free accounts never get this email.
+    if (!onAllowlist(deps, me.email) && !(await isPayingAccount(foundation, row.tenantId, now))) { notPaid++; continue; }
     const profile = profileForClient(key, row.profile);
     const visible = tenders.filter((t: any) => !t.tenantId || t.tenantId === row.tenantId);
     recipients.push({
@@ -96,7 +117,7 @@ export async function runMorningDigest(deps: MorningEmailDeps, now: Date = new D
     if (!cur || !(cur.profile as any).morningEmail?.optedIn) continue;
     await repo.put({ tenantId: r.tenantId, profile: { ...cur.profile, morningEmail: { ...(cur.profile as any).morningEmail, lastSentDay: today } }, updatedAt: cur.updatedAt });
   }
-  return { ran: true as const, sent: run.sent.length, skipped: run.skipped.length };
+  return { ran: true as const, sent: run.sent.length, skipped: run.skipped.length, notPaid };
 }
 
 /** Next 06:00 SAST (04:00 UTC; South Africa has no daylight saving). */
@@ -126,7 +147,9 @@ export function registerMorningEmailRoutes(app: Express, deps: MorningEmailDeps)
   app.get('/api/morning-email', foundation.requireAuth, async (req: Request, res: Response) => {
     const stored = await repo.get(req.auth!.tenantId);
     const me = (stored?.profile as any)?.morningEmail;
-    res.json({ success: true, optedIn: me?.optedIn === true, email: me?.optedIn ? me.email : null, deliveryAvailable: deps.deliveryEnabled && !!key() });
+    const email = me?.optedIn ? me.email : null;
+    const eligible = (typeof email === 'string' && onAllowlist(deps, email)) || await isPayingAccount(foundation, req.auth!.tenantId);
+    res.json({ success: true, optedIn: me?.optedIn === true, email, deliveryAvailable: deps.deliveryEnabled && !!key(), eligible });
   });
 
   app.post('/api/morning-email', foundation.requireAuth, async (req: Request, res: Response) => {

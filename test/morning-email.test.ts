@@ -99,3 +99,32 @@ test('Resend sender: needs key and from, posts the right call, never leaks the k
   const bad = createEmailSender({ provider: 'resend', apiKey: 'k', from: 'f', fetchImpl: (async () => new Response('{}', { status: 403 })) as any });
   assert.equal((await bad.send({ to: 'x@y.co', subject: 'S', text: 'T' })).ok, false);
 });
+
+test('paid only: free, beta and past_due accounts get nothing without the allowlist; an active paid plan does', async () => {
+  const free = await signup(t.baseUrl, 'paid-free@test.example');
+  const beta = await signup(t.baseUrl, 'paid-beta@test.example');
+  const late = await signup(t.baseUrl, 'paid-late@test.example');
+  const paid = await signup(t.baseUrl, 'paid-yes@test.example');
+  for (const u of [free, beta, late, paid]) await api('/api/morning-email', u.cookie, 'POST', { optedIn: true });
+  const base = { tenantId: '', planId: null, status: null, currentPeriodEnd: null, cancelAtPeriodEnd: false, providerName: 'mock', providerSubscriptionRef: null, refundedAt: null, lastEventAt: null, lastEventId: null, updatedAt: new Date() } as any;
+  const inAMonth = new Date(Date.now() + 30 * 86400_000);
+  const repo = t.foundation.repos.entitlements;
+  await repo.put({ ...base, tenantId: beta.tenantId, planId: 'test_cohort', status: 'active', currentPeriodEnd: inAMonth });
+  await repo.put({ ...base, tenantId: late.tenantId, planId: 'standard_monthly', status: 'past_due', currentPeriodEnd: inAMonth });
+  await repo.put({ ...base, tenantId: paid.tenantId, planId: 'standard_monthly', status: 'active', currentPeriodEnd: inAMonth });
+  // GET tells each account whether it is eligible
+  assert.equal((await (await api('/api/morning-email', free.cookie)).json()).eligible, false);
+  assert.equal((await (await api('/api/morning-email', paid.cookie)).json()).eligible, true);
+  const future = new Date(Date.now() + 5 * 86400_000).toISOString();
+  t.tenderStore.set('PAID-1', { referenceNumber: 'PAID-1', title: 'Paid test tender', issuingDepartment: 'Dept', closingDate: future, province: 'Western Cape', category: 'Goods' });
+  // Open run (no allowlist), after clearing today's marker for the paid test account
+  
+  t.mailSender.outbox.length = 0;
+  const deps = { ...t.morningDeps }; delete deps.allowlist;
+  const r: any = await runMorningDigest(deps);
+  assert.equal(r.ran, true);
+  const to = t.mailSender.outbox.map(m => m.to);
+  assert.ok(to.includes('paid-yes@test.example'), 'active paid plan is sent');
+  for (const e of ['paid-free@test.example', 'paid-beta@test.example', 'paid-late@test.example']) assert.ok(!to.includes(e), `${e} must not get the email`);
+  assert.ok(r.notPaid >= 3);
+});
