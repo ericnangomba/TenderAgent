@@ -11,7 +11,9 @@ import { createRequire } from 'node:module';
 import { PDFParse } from 'pdf-parse';
 
 export const OCR_MAX_PAGES = 30;
-export const OCR_TIME_BUDGET_MS = 150_000;
+// The web host in front of the API cuts a request off at about 26 seconds, so a
+// long scan must stop reading and answer before that. Pages not read are reported.
+export const OCR_TIME_BUDGET_MS = Number(process.env.OCR_TIME_BUDGET_MS) > 0 ? Number(process.env.OCR_TIME_BUDGET_MS) : 15_000;
 
 export interface OcrResult {
   text: string;

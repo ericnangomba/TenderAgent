@@ -97,12 +97,24 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
           }
           const base64Data = window.btoa(binary);
 
-          const res = await fetch('/api/parse-document', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ base64Data, filename: file.name })
-          });
-          const parsed = await res.json();
+          const ctl = new AbortController();
+          const timer = window.setTimeout(() => ctl.abort(), 60000);
+          let res: Response;
+          try {
+            res = await fetch('/api/parse-document', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ base64Data, filename: file.name }),
+              signal: ctl.signal
+            });
+          } finally { window.clearTimeout(timer); }
+          const parsed = await res.json().catch(() => ({
+            success: false,
+            error: res.status === 413 ? 'This file is too large to upload. Paste the tender text below instead.'
+              : res.status === 401 ? 'Your session has ended. Sign in again, then retry.'
+              : res.status === 504 || res.status === 502 ? 'Reading this file took too long. Paste the tender text below instead, or try a smaller file.'
+              : `The server could not read this file (error ${res.status}). Paste the tender text below instead.`
+          }));
           if (parsed.success && parsed.text) {
             setRawText(parsed.text);
             setPdfMeta({
@@ -113,13 +125,16 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
             });
             if (parsed.referenceGuess) setReferenceId(parsed.referenceGuess);
             if (parsed.ocr) {
-              setUploadNote(`Read by OCR from scanned pages (${parsed.ocr.pagesRead} of ${parsed.ocr.totalPages} pages), so words may be misread. Check it against the source document.`);
+              setUploadNote(`Read by OCR from scanned pages (${parsed.ocr.pagesRead} of ${parsed.ocr.totalPages} pages), so words may be misread. Check it against the source document.${parsed.ocr.pagesRead < parsed.ocr.totalPages ? ' Only the first pages were read; paste the rest of the text below if you need it checked.' : ''}`);
             }
           } else {
             setRawText(`[Document: ${file.name}]\nCould not read this file: ${parsed.error || 'Unknown error'}`);
           }
         } catch (err: any) {
           console.error('[Analyzer] PDF parsing error:', err);
+          setUploadNote(err?.name === 'AbortError'
+            ? 'Reading this file took too long. Paste the tender text below instead, or try a smaller file.'
+            : 'The file could not be uploaded. Check your connection and retry, or paste the tender text below.');
         } finally {
           setIsParsingPdf(false);
         }
