@@ -242,10 +242,47 @@ function buildToc(forms: PackForm[], documents: PackDocument[], technical: Techn
 }
 
 export function filingIndexText(pack: TenderPack): string {
-  const head = [`FILING INDEX${pack.reference ? ' - ' + pack.reference : ''}`, pack.title ? pack.title.slice(0, 120) : '', pack.issuer ? 'Issued by: ' + pack.issuer : '', pack.closing ? 'Closes: ' + pack.closing : '', ''].filter((l, i) => l || i === 3);
-  const body = pack.filingToc.map(e => `${e.no}  ${e.title}\n    folder / file name: ${e.folder}`);
-  const note = ['', 'HOW TO USE THIS LIST', '- Printed file: use these numbers and names as the tab dividers, in this order.', '- Digital copy: make one folder (or PDF bookmark) per line with the exact folder name shown, in the same order.', '- Merged PDF: combine the sections in this order and name the bookmarks the same way.', "- The tender's own instructions govern. Check this list against the original before filing."];
-  return [...head, ...body, ...note].join('\n');
+  const head = [`FILING INDEX${pack.reference ? ' - ' + pack.reference : ''}`, pack.title ? pack.title.slice(0, 120) : '', pack.issuer ? 'Issued by: ' + pack.issuer : '', pack.closing ? 'Closes: ' + pack.closing : ''].filter(Boolean);
+  const body = pack.filingToc.map(e => `Tab ${e.no}  ${e.title}\n        USB file: ${e.folder}.pdf`);
+  const usb = usbFolderName(pack);
+  return [
+    ...head, '',
+    'ONE TABLE OF CONTENTS, USED FOR BOTH FILES', ...body, '',
+    'PHYSICAL FILE', '- Put a numbered divider at each tab, with the same number and title as above, in this order.', '- Initial every page if the tender says so.', '',
+    'USB COPY', `- One folder named ${usb}. Inside it, one subfolder per tab named exactly as shown above (number first), holding that tab's PDF.`, '- Or one merged PDF in this order, with a bookmark per tab named the same way. The zip from the app has these folders ready, empty.', '- The USB is the copy used after shortlisting, so it must match the physical file exactly.', '',
+    'PHYSICAL FILE vs USB: CROSS-CHECK (tick each)', ...crossCheckItems(pack).map(c => `[ ] ${c}`), '',
+    "The tender's own instructions govern. Check this list against the original before filing."
+  ].join('\n');
+}
+
+/** Name of the top-level USB folder. */
+export function usbFolderName(pack: Pick<TenderPack, 'reference'>): string {
+  return `${slug(pack.reference || 'TENDER') || 'TENDER'}_USB`;
+}
+
+/** Items for the ready-made USB folder set: one empty folder per tab, plus the filing index to read first. */
+export function usbZipItems(pack: TenderPack): Array<{ name: string; text?: string }> {
+  const root = usbFolderName(pack);
+  return [
+    { name: `${root}/` },
+    { name: `${root}/00_READ_ME_Filing_Index.txt`, text: filingIndexText(pack) },
+    ...pack.filingToc.map(e => ({ name: `${root}/${e.folder}/` })),
+  ];
+}
+
+/** Final check that the physical file and the USB copy are the same bid. */
+export function crossCheckItems(pack: TenderPack): string[] {
+  const out = pack.filingToc.map(e => `Tab ${e.no} "${e.title}": physical tab present, and USB file ${e.folder}.pdf has the same pages in the same order, signed and initialled as in the physical copy`);
+  out.push(
+    'Number of tabs in the physical file equals the number of files on the USB',
+    'Every USB file name starts with the same number as its physical tab, and nothing else is on the USB',
+    'USB files were scanned or exported AFTER signing, initialling and stamping, so they show the signatures',
+    'Page count of each USB file equals the page count of its physical tab',
+    'Every USB file opens, is readable and is not password protected',
+    `USB label and physical file cover both show the tender number${pack.reference ? ' ' + pack.reference : ''} and the company name`,
+    'One person checks the USB against the physical file, tab by tab, before sealing'
+  );
+  return out;
 }
 
 export function analyseTenderPack(text: string): TenderPack {

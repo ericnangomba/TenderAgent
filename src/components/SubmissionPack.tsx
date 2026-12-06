@@ -1,5 +1,6 @@
 import React from 'react';
-import { filingIndexText, type TenderPack } from '../lib/utils/tenderPack';
+import { buildZip } from '../lib/utils/zipStore';
+import { filingIndexText, usbZipItems, crossCheckItems, usbFolderName, type TenderPack } from '../lib/utils/tenderPack';
 
 /** What to hand in: statutory documents, technical proposal, forms, how to file. Built from the tender text, with the source line for each. */
 export default function SubmissionPack({ pack, dark }: { pack: TenderPack; dark: boolean }) {
@@ -111,10 +112,10 @@ export default function SubmissionPack({ pack, dark }: { pack: TenderPack; dark:
 
       {pack.filingToc.length > 0 && (
         <div className={card} data-testid="pack-filing-order">
-          <div className="flex items-start justify-between gap-2">
+          <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h4 className={h}>Table of contents for filing</h4>
-              <p className={sub}>{pack.tenderIndex.length ? "Follows the tender's own index, plus the statutory documents." : 'Suggested order, built from what this document asks for.'} Use the same numbers and names for the printed file and the digital folders.</p>
+              <p className={sub}>{pack.tenderIndex.length ? "Follows the tender's own index, plus the statutory documents." : 'Suggested order, built from what this document asks for.'} One list for the physical file and the USB.</p>
             </div>
             <button type="button" data-testid="download-filing-index" className="shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-700"
               onClick={() => {
@@ -125,10 +126,31 @@ export default function SubmissionPack({ pack, dark }: { pack: TenderPack; dark:
                 a.click();
                 setTimeout(() => URL.revokeObjectURL(a.href), 1000);
               }}>Download filing index</button>
+            <button type="button" data-testid="download-usb-zip" className="shrink-0 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border border-emerald-600 text-emerald-700 hover:bg-emerald-50"
+              onClick={() => {
+                const blob = new Blob([buildZip(usbZipItems(pack)) as BlobPart], { type: 'application/zip' });
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = `${usbFolderName(pack)}.zip`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+              }}>Download USB folders (.zip)</button>
           </div>
           <ol className={`mt-2 ${txt} space-y-1`}>{pack.filingToc.map(e => (
-            <li key={e.no} className="flex gap-2"><span className="font-semibold w-6 shrink-0">{e.no}</span><span><span>{e.title}</span> <span className="block text-[10px] text-slate-500">folder / file name: {e.folder}</span></span></li>
+            <li key={e.no} className="flex gap-2"><span className="font-semibold w-6 shrink-0">{e.no}</span><span><span>{e.title}</span> <span className="block text-[10px] text-slate-500">Physical: Tab {e.no} &middot; USB folder: {e.folder}</span></span></li>
           ))}</ol>
+          <div className={`mt-3 rounded border p-2.5 ${dark ? 'bg-slate-900 border-slate-800' : 'bg-slate-50 border-slate-200'}`} data-testid="pack-usb">
+            <div className={`text-xs font-semibold ${dark ? 'text-slate-100' : 'text-slate-900'}`}>Physical file and USB copy: same list, same order</div>
+            <ul className={`mt-1 list-disc pl-5 ${txt}`}>
+              <li>Physical file: a numbered divider per line above, same number and title.</li>
+              <li>USB: one folder named <strong>{usbFolderName(pack)}</strong> with one subfolder per line, named exactly as shown (number first), each holding that tab's PDF. The zip above has them ready and empty.</li>
+              <li>The USB is used after shortlisting, so it must match the physical file exactly.</li>
+            </ul>
+            <details className="mt-2">
+              <summary className={`cursor-pointer text-xs font-medium ${dark ? 'text-emerald-400' : 'text-emerald-700'}`}>Physical file vs USB cross-check ({crossCheckItems(pack).length} checks)</summary>
+              <ul className={`mt-1 ${txt} space-y-1`}>{crossCheckItems(pack).map((c, i) => <li key={i} className="flex gap-1.5"><span aria-hidden>&#9744;</span><span>{c}</span></li>)}</ul>
+            </details>
+          </div>
         </div>
       )}
       <p className={sub}>Read from the document text. The tender's own returnables list and instructions govern. Check each item against the original.</p>

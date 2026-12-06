@@ -121,3 +121,30 @@ test('filing contents is one numbered list with matching folder names', () => {
   const txt = filingIndexText(p);
   for (const e of p.filingToc) assert.ok(txt.includes(e.folder));
 });
+import { crossCheckItems, usbFolderName } from '../src/lib/utils/tenderPack';
+test('USB scheme and physical-vs-USB cross-check cover every tab', () => {
+  const p = analyseTenderPack(SAMPLE);
+  assert.equal(usbFolderName(p), 'MNQ_SCM_68_24_25_USB');
+  const checks = crossCheckItems(p);
+  for (const e of p.filingToc) assert.ok(checks.some(c => c.includes(`Tab ${e.no}`) && c.includes(`${e.folder}.pdf`)));
+  assert.ok(checks.length > p.filingToc.length);
+  const txt = filingIndexText(p);
+  assert.match(txt, /USB COPY/);
+  assert.match(txt, /CROSS-CHECK/);
+});
+import { buildZip } from '../src/lib/utils/zipStore';
+import { usbZipItems } from '../src/lib/utils/tenderPack';
+import { execFileSync } from 'node:child_process';
+import os from 'node:os';
+test('USB zip holds one empty folder per tab and the index, and is a valid zip', () => {
+  const p = analyseTenderPack(SAMPLE);
+  const items = usbZipItems(p);
+  const zip = buildZip(items);
+  const f = path.join(os.tmpdir(), `usb-${Date.now()}.zip`);
+  fs.writeFileSync(f, zip);
+  const out = execFileSync('python3', ['-c', 'import zipfile,sys;z=zipfile.ZipFile(sys.argv[1]);print(z.testzip());print("\\n".join(z.namelist()))', f]).toString().split('\n');
+  assert.equal(out[0], 'None');
+  assert.ok(out.includes('MNQ_SCM_68_24_25_USB/00_READ_ME_Filing_Index.txt'));
+  for (const e of p.filingToc) assert.ok(out.includes(`MNQ_SCM_68_24_25_USB/${e.folder}/`));
+  fs.unlinkSync(f);
+});
