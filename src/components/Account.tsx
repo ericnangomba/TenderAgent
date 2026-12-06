@@ -76,6 +76,17 @@ export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange
   // Admin two-factor enrollment state.
   const [mfa, setMfa] = useState<{ enrolled: boolean; recoveryCodesLeft: number } | null>(null);
   const [mfaStart, setMfaStart] = useState<{ otpauthUri: string; manualKey: string } | null>(null);
+  const [mfaQr, setMfaQr] = useState<string | null>(null);
+  // QR is drawn in the browser from the otpauth link; the secret never goes to another service.
+  React.useEffect(() => {
+    let live = true;
+    setMfaQr(null);
+    if (mfaStart) {
+      import('qrcode').then((m) => m.toDataURL(mfaStart.otpauthUri, { width: 220, margin: 2, errorCorrectionLevel: 'M' }))
+        .then((u) => { if (live) setMfaQr(u); }).catch(() => undefined);
+    }
+    return () => { live = false; };
+  }, [mfaStart]);
   const [mfaCode, setMfaCode] = useState('');
   const [mfaCodes, setMfaCodes] = useState<string[] | null>(null);
   const [mfaError, setMfaError] = useState<string | null>(null);
@@ -294,6 +305,12 @@ export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange
         <p className={`text-xs leading-relaxed ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
           Add this account to your authenticator app, then enter the 6-digit code it shows:
         </p>
+        {mfaQr && (
+          <div>
+            <img src={mfaQr} alt="Scan this QR code with your authenticator app" width={220} height={220} className="rounded-lg border bg-white" />
+            <p className={`text-xs mt-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>Scan with your authenticator app. Or type the key below.</p>
+          </div>
+        )}
         <div className={`text-xs break-all rounded-lg p-3 font-mono ${isDarkMode ? 'bg-slate-900 text-slate-300' : 'bg-slate-50 text-slate-700'}`}>
           <div className="mb-1"><strong>Key:</strong> {mfaStart.manualKey}</div>
           <div className="break-all"><strong>Link:</strong> {mfaStart.otpauthUri}</div>
