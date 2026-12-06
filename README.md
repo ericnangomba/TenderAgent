@@ -50,7 +50,7 @@ Generates institutional-grade, 4-section procurement response document structure
 
 Observed on 11 November 2026, not a permanent hosting guarantee:
 
-* **Frontend:** Netlify, https://tenderagent1.netlify.app/ .
+* **Frontend:** Netlify, https://tenderagent.jertinetech.co.za/ .
 * **Backend:** Node/Express container on the owner's VM through Coolify; only the TenderAgent service is exposed through Tailscale Funnel.
 * **Database:** `STORE=postgres` using Neon. The project console showed AWS US East 2 (Ohio), Free plan, one production branch and six-hour point-in-time history. No snapshots or snapshot schedule were set. That history window is not a deadline for erasing every backup copy.
 * **Models:** Server-side loopback runners or deterministic fallback. Gemini is an optional, configuration- and entitlement-gated external provider, not currently configured in the observed deployment.

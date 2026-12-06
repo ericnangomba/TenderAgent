@@ -51,7 +51,7 @@ just works (no CORS, no SameSite=None).
     the app masks them as unavailable with a warning and preserves the stored data across unrelated
     profile saves, but recovery means restoring the original key; without it the
     affected users must re-enter their PIN. Never send the key over chat or email.
-  - `PUBLIC_ORIGIN=https://tenderagent1.netlify.app` (exact, no trailing
+  - `PUBLIC_ORIGIN=https://tenderagent.jertinetech.co.za` (exact, no trailing
     slash: the origin check accepts this one proxied origin in addition to
     a same-host match; every look-alike stays rejected)
 - Deliberately NOT set: `TRUST_PROXY`. What Tailscale and Netlify each do
