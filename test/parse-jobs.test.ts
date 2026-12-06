@@ -68,3 +68,9 @@ test('empty body is rejected; a failed read reports a plain reason', async () =>
     assert.match(r.error, /No readable text/);
   } finally { await stopTestApp(t2); }
 });
+
+test('server.ts actually mounts the job routes', async () => {
+  const fs = await import('node:fs');
+  const src = fs.readFileSync('server.ts', 'utf8');
+  assert.match(src, /registerParseJobRoutes\(app\)/);
+});

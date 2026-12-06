@@ -392,6 +392,9 @@ app.post('/api/parse-document', heavyOpLimiter, async (req: Request, res: Respon
 });
 
 
+// Background document reading (long scans), polled by the page.
+registerParseJobRoutes(app);
+
 // Tender feed (sync + tenant-aware listing) - shared implementation with the
 // test harness so route security is exercised against the real handlers.
 const feedStatus = createFeedStatus();
