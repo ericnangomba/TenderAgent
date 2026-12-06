@@ -84,7 +84,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
 
     const lower = file.name.toLowerCase();
     setUploadNote(null);
-    if (lower.endsWith('.pdf') || lower.endsWith('.docx') || file.type === 'application/pdf' || file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
+    if (lower.endsWith('.pdf') || lower.endsWith('.docx') || lower.endsWith('.doc') || lower.endsWith('.rtf') || lower.endsWith('.htm') || lower.endsWith('.html') || file.type === 'application/pdf' || file.type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
       setIsParsingPdf(true);
       const reader = new FileReader();
       reader.onload = async (event) => {
@@ -152,11 +152,15 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
               dept: parsed.issuingDeptGuess
             });
             if (parsed.referenceGuess) setReferenceId(parsed.referenceGuess);
+            if (!parsed.ocr && String(parsed.text).replace(/\s+/g, ' ').trim().split(' ').length < 250) {
+              setUploadNote('This file has very little text. It may be only the blank bid form or cover pages. For a full list of what to return, upload the complete tender document (the PDF or Word file with the conditions, specifications and returnable documents).');
+            }
             if (parsed.ocr) {
               setUploadNote(`Read by OCR from scanned pages (${parsed.ocr.pagesRead} of ${parsed.ocr.totalPages} pages), so words may be misread. Check it against the source document.${parsed.ocr.pagesRead < parsed.ocr.totalPages ? ' Only the first pages were read; paste the rest of the text below if you need it checked.' : ''}`);
             }
           } else {
             setRawText(`[Document: ${file.name}]\nCould not read this file: ${parsed.error || 'Unknown error'}`);
+            setUploadNote(parsed.error || 'This file could not be read.');
           }
         } catch (err: any) {
           console.error('[Analyzer] PDF parsing error:', err);

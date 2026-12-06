@@ -350,6 +350,8 @@ app.post('/api/parse-document', heavyOpLimiter, async (req: Request, res: Respon
       } else {
         const why: Record<string, string> = {
           unsupported: `This file type is not read here (${doc.detail || 'unknown'}). Use a PDF or a Word .docx file.`,
+          own_skeleton: 'This is the draft Bid Skeleton that TenderAgent produced, not a tender. Upload the tender document itself (the PDF or Word file from the municipality or department).',
+          old_doc: 'This is an old-format Word .doc that cannot be read here. Open it in Word and use Save As .docx (or PDF), then upload that.',
           no_text: 'No readable text was found, even after trying OCR.',
           ocr_busy: 'Another scanned document is being read. Try again in a minute.',
           ocr_unavailable: 'This is a scanned PDF and OCR is not available on this server.',

@@ -60,3 +60,18 @@ test('portal reader refuses a picture with a plain reason', async () => {
   assert.equal(r.ok, false);
   assert.equal(r.failure, 'not_pdf');
 });
+
+import { readDocumentText as readDocText } from '../src/lib/server/documentText';
+test('own bid skeleton .doc is rejected with a clear reason', async () => {
+  const buf = Buffer.from("<!DOCTYPE html><html xmlns:w='urn:schemas-microsoft-com:office:word'><body><h1>Draft Bid Response Framework</h1><p><strong>Not ready for submission.</strong> Use the original tender.</p></body></html>");
+  const r = await readDocText(buf);
+  assert.equal(r.ok, false);
+  assert.equal(r.failure, 'own_skeleton');
+});
+test('HTML-based .doc tender is read as text; OLE .doc flagged as old format', async () => {
+  const r = await readDocText(Buffer.from('<html><body><h1>Tender 123</h1><p>Returnables: SBD 1, SBD 4 &amp; tax clearance PIN must be submitted.</p></body></html>'));
+  assert.equal(r.ok, true);
+  assert.match(r.text || '', /SBD 4 & tax clearance/);
+  const ole = Buffer.from([0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1,0,0,0,0]);
+  assert.equal((await readDocText(ole)).failure, 'old_doc');
+});
