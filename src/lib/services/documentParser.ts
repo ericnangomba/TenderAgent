@@ -1,4 +1,5 @@
 import { PDFParse } from 'pdf-parse';
+import { analyseTenderPack } from '../utils/tenderPack';
 
 export interface IParsedDocumentResult {
   success: boolean;
@@ -55,14 +56,16 @@ export async function extractTextFromPdf(data: Buffer | Uint8Array): Promise<IPa
       .map(line => line.trim())
       .filter(line => line.length > 15 && !line.startsWith('%') && !line.includes('Page ') && !line.includes('www.'))[0] || 'South African Public Sector RFP Document';
 
+    const pack = analyseTenderPack(cleanText);
+    const looseRef = refMatch ? refMatch[1].trim() : undefined;
     return {
       success: true,
       text: cleanText,
       pageCount,
-      referenceGuess: refMatch ? refMatch[1].trim() : undefined,
-      issuingDeptGuess: deptMatch ? (deptMatch[1] || deptMatch[0]).trim() : undefined,
+      referenceGuess: pack.reference || (looseRef && /\d/.test(looseRef) ? looseRef : undefined),
+      issuingDeptGuess: pack.issuer || (deptMatch ? (deptMatch[1] || deptMatch[0]).trim() : undefined),
       closingDateGuess: dateMatch ? dateMatch[1].trim() : undefined,
-      titleGuess: titleCandidate.slice(0, 120)
+      titleGuess: (pack.title || titleCandidate).slice(0, 120)
     };
   } catch (err: any) {
     console.error('[DocumentParser] PDF parsing error:', err);

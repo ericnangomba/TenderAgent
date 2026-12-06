@@ -152,7 +152,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
               reference: parsed.referenceGuess,
               dept: parsed.issuingDeptGuess
             });
-            if (parsed.referenceGuess) setReferenceId(parsed.referenceGuess);
+            if (parsed.referenceGuess && /\d/.test(parsed.referenceGuess)) setReferenceId(parsed.referenceGuess);
             if (!parsed.ocr && String(parsed.text).replace(/\s+/g, ' ').trim().split(' ').length < 250) {
               setUploadNote('This file has very little text. It may be only the blank bid form or cover pages. For a full list of what to return, upload the complete tender document (the PDF or Word file with the conditions, specifications and returnable documents).');
             }
@@ -202,7 +202,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
           reference: parsed.referenceGuess,
           dept: parsed.issuingDeptGuess
         });
-        if (parsed.referenceGuess) setReferenceId(parsed.referenceGuess);
+        if (parsed.referenceGuess && /\d/.test(parsed.referenceGuess)) setReferenceId(parsed.referenceGuess);
       }
     } catch (err) {
       console.warn('PDF stream decode failed:', err);
@@ -246,7 +246,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
               reference: parsed.referenceGuess,
               dept: parsed.issuingDeptGuess
             });
-            if (parsed.referenceGuess) setReferenceId(parsed.referenceGuess);
+            if (parsed.referenceGuess && /\d/.test(parsed.referenceGuess)) setReferenceId(parsed.referenceGuess);
             setTraceLogs(prev => [
               ...prev,
               `[PDF Engine] Decoded ${parsed.pageCount} pages (${parsed.text.length} chars). Clean tender text restored.`
