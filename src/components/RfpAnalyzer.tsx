@@ -6,6 +6,7 @@ import {
 , MinusCircle } from 'lucide-react';
 import { findSourceClauses, ClauseKey } from '../lib/utils/sourceClauses';
 import { findExtraRequirements } from '../lib/utils/extraRequirements';
+import SubmissionPack from './SubmissionPack';
 import { ITender, IUserProfile, ISentrySpanRecord, IBidResponseSkeleton } from '../lib/types/tender';
 
 interface RfpAnalyzerProps {
@@ -159,7 +160,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
               setUploadNote(`Read by OCR from scanned pages (${parsed.ocr.pagesRead} of ${parsed.ocr.totalPages} pages), so words may be misread. Check it against the source document.${parsed.ocr.pagesRead < parsed.ocr.totalPages ? ' Only the first pages were read; paste the rest of the text below if you need it checked.' : ''}`);
             }
           } else {
-            setRawText(`[Document: ${file.name}]\nCould not read this file: ${parsed.error || 'Unknown error'}`);
+            setRawText('');
             setUploadNote(parsed.error || 'This file could not be read.');
           }
         } catch (err: any) {
@@ -780,6 +781,8 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
                 )}
               </div>
             </div>
+
+            {extractedData.submissionPack && <SubmissionPack pack={extractedData.submissionPack} dark={isDarkMode} />}
 
             {/* Split: Requirements Checklist (Left) & Allocation Evaluation Split (Right) */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">

@@ -4,6 +4,7 @@ import * as Sentry from '@sentry/node';
 import { GoogleGenAI } from '@google/genai';
 
 import { redactPii } from '../utils/redactPii';
+import { analyseTenderPack } from '../utils/tenderPack';
 import { ISentrySpanRecord, IBidResponseSkeleton, IUserProfile, IOpenLlmConfig } from '../types/tender';
 import { generateBidResponseSkeleton } from '../utils/skeletonGenerator';
 import { findSourceClauses } from '../utils/sourceClauses';
@@ -551,10 +552,15 @@ export async function executeRfpPipeline({
 
   // Private analysis is response-only. Never write its fields or excerpt to
   // Mongo or the shared process Map, even when a Mongo connection is open.
+  const pack = analyseTenderPack(sanitizedText);
+  // The rule-based reader guesses titles and issuers from loose lines; the labelled
+  // cover-page fields in the pack are more reliable, so they win when present.
+  const ruleBased = extractedData.title === undefined || /rule-based/i.test(modelUsedName || '');
   const tenderDoc = {
-    title: extractedData.title || 'South African Public Sector RFP',
-    referenceNumber: extractedData.referenceNumber || referenceId,
-    issuingDepartment: extractedData.issuingDepartment || 'Organ of State',
+    title: (ruleBased && pack.title) || extractedData.title || 'South African Public Sector RFP',
+    referenceNumber: (ruleBased && pack.reference && (!extractedData.referenceNumber || extractedData.referenceNumber === referenceId) ? pack.reference : '') || extractedData.referenceNumber || referenceId,
+    issuingDepartment: (ruleBased && pack.issuer && (!extractedData.issuingDepartment || /^Organ of State/i.test(extractedData.issuingDepartment) || !sanitizedText.slice(0, 4000).includes(extractedData.issuingDepartment)) ? pack.issuer : '') || extractedData.issuingDepartment || 'Organ of State',
+    submissionPack: pack,
     ...(extractedData.closingDate && !isNaN(Date.parse(extractedData.closingDate))
       ? { closingDate: new Date(extractedData.closingDate) } : {}),
     cidbGradingRequired: extractedData.cidbGrading,

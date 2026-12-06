@@ -36,6 +36,8 @@ export interface ITender {
   sourceClauses?: import('../utils/sourceClauses').SourceClauseMap;
   /** Municipal accounts, functionality, bid validity, insurance and forms, each with the passage and page. */
   extraRequirements?: import('../utils/extraRequirements').ExtraRequirement[];
+  /** Forms, statutory documents, technical proposal and filing order read from the tender text. */
+  submissionPack?: import('../utils/tenderPack').TenderPack;
   scrapedSource?: string;
   /** Selected from the live portal feed: title, department, category and closing date come from the portal record, not guessed from text. */
   fromFeed?: boolean;
