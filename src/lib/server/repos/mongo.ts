@@ -194,6 +194,20 @@ export function createMongoRepos(): FoundationRepos {
       async delete(tenantId: string, id: string) { await m.Application.deleteOne({ _id: `${tenantId}:${id}` }); },
     },
     stats: {
+      async paidClients() {
+        const [ents, users, tenants, evs] = await Promise.all([
+          m.Entitlement.find().lean(), m.User.find().sort({ createdAt: 1 }).lean(), m.Tenant.find().lean(), m.BillingEvent.find().sort({ occurredAt: -1 }).lean(),
+        ]);
+        return (ents as any[]).map(d => {
+          const tid = String(d._id);
+          return {
+            entitlement: withKey<Entitlement>(d, 'tenantId', tid),
+            email: (users as any[]).find(u => u.tenantId === tid)?.email ?? null,
+            companyName: (tenants as any[]).find(t => String(t._id) === tid)?.companyName ?? null,
+            events: (evs as any[]).filter(e => e.tenantId === tid).map(e => ({ eventId: String(e._id), provider: e.provider, type: e.type, occurredAt: e.occurredAt, receivedAt: e.receivedAt })),
+          };
+        });
+      },
       async overview(periodKey: string) {
         const [tenants, users, entAgg, usageAgg] = await Promise.all([
           m.Tenant.countDocuments(),

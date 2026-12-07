@@ -299,6 +299,36 @@ export function createFoundation(options: FoundationOptions = {}): Foundation {
     }
   });
 
+  // Paid clients: operator-only list for control and audit. Amount is the plan
+  // price from our own config; the store holds no card data, only Paystack's
+  // event types, times and subscription reference.
+  adminRouter.get('/paid-clients', requireAdmin, async (req: Request, res: Response) => {
+    try {
+      const raw = await repos.stats.paidClients();
+      const now = new Date();
+      const clients = raw.flatMap(r => {
+        const plan = getPlan(r.entitlement.planId, config.plans);
+        if (!plan || plan.priceCentsZAR <= 0) return [];
+        const times = r.events.map(e => +new Date(e.occurredAt));
+        return [{
+          tenantId: r.entitlement.tenantId, email: r.email, companyName: r.companyName,
+          plan: plan.name, planId: plan.id, amountZAR: plan.priceCentsZAR / 100, interval: plan.interval,
+          status: entitlementStatus(r.entitlement, config, now), rawStatus: r.entitlement.status,
+          startedAt: times.length ? new Date(Math.min(...times)).toISOString() : null,
+          nextRenewal: r.entitlement.currentPeriodEnd ? new Date(r.entitlement.currentPeriodEnd).toISOString() : null,
+          cancelAtPeriodEnd: r.entitlement.cancelAtPeriodEnd, refundedAt: r.entitlement.refundedAt ? new Date(r.entitlement.refundedAt).toISOString() : null,
+          provider: r.entitlement.providerName, subscriptionRef: r.entitlement.providerSubscriptionRef,
+          lastChangedAt: new Date(r.entitlement.updatedAt).toISOString(),
+          audit: r.events.slice(0, 25).map(e => ({ at: new Date(e.occurredAt).toISOString(), type: e.type, provider: e.provider, eventId: e.eventId })),
+        }];
+      }).sort((a, b) => (b.startedAt || '').localeCompare(a.startedAt || ''));
+      console.log(`[admin] paid-clients viewed by=${req.auth!.userId} rows=${clients.length}`);
+      res.json({ success: true, clients });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
   // App-managed pilot: requireAdmin is ID-based, never an email bootstrap.
   const pilotOperatorAttempts = new Map<string, { count: number; until: number }>();
   const pilotWriteLimit = (req: Request, res: Response, next: NextFunction) => {

@@ -199,6 +199,16 @@ export function createMemoryRepos(): FoundationRepos {
       async delete(tenantId, id) { applications.delete(`${tenantId}:${id}`); },
     },
     stats: {
+      async paidClients() {
+        return [...entitlements.values()].map(e => {
+          const u = [...usersById.values()].find(x => x.tenantId === e.tenantId);
+          return {
+            entitlement: clone(e), email: u?.email ?? null, companyName: tenants.get(e.tenantId)?.companyName ?? null,
+            events: [...billingEventIds.values()].filter(b => b.tenantId === e.tenantId)
+              .sort((a, b) => +new Date(b.occurredAt) - +new Date(a.occurredAt)).map(b => ({ eventId: b.eventId, provider: b.provider, type: String(b.type), occurredAt: b.occurredAt, receivedAt: b.receivedAt })),
+          };
+        });
+      },
       async overview(periodKey) {
         const entitlementsByStatus: Record<string, number> = {};
         for (const e of entitlements.values()) {

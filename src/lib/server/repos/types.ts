@@ -216,7 +216,16 @@ export interface FoundationRepos {
    */
   stats: {
     overview(periodKey: string): Promise<AdminOverview>;
+    /** Every tenant with an entitlement row, plus the account email, company and its recorded billing events (newest first). Operator-only; no card data exists in the store. */
+    paidClients(): Promise<PaidClientRaw[]>;
   };
+}
+
+export interface PaidClientRaw {
+  entitlement: Entitlement;
+  email: string | null;
+  companyName: string | null;
+  events: Array<{ eventId: string; provider: string; type: string; occurredAt: Date; receivedAt: Date }>;
 }
 
 export interface AdminOverview {

@@ -568,6 +568,20 @@ export function createPostgresRepos(pool: PoolLike, tenantConstraintsReady = fal
       },
     },
     stats: {
+      async paidClients() {
+        const ents = await pool.query(`SELECT e.*, t.company_name, (SELECT u.email FROM foundation_users u WHERE u.tenant_id = e.tenant_id ORDER BY u.created_at LIMIT 1) AS email
+          FROM foundation_entitlements e LEFT JOIN foundation_tenants t ON t.id = e.tenant_id`);
+        const evs = await pool.query('SELECT * FROM foundation_billing_events ORDER BY occurred_at DESC');
+        return ents.rows.map((r: any) => ({
+          entitlement: {
+            tenantId: r.tenant_id, planId: r.plan_id, status: r.status, currentPeriodEnd: asDateOrNull(r.current_period_end),
+            cancelAtPeriodEnd: Boolean(r.cancel_at_period_end), providerName: r.provider_name, providerSubscriptionRef: r.provider_subscription_ref,
+            refundedAt: asDateOrNull(r.refunded_at), lastEventAt: asDateOrNull(r.last_event_at), lastEventId: r.last_event_id ?? null, updatedAt: asDate(r.updated_at),
+          },
+          email: r.email ?? null, companyName: r.company_name ?? null,
+          events: evs.rows.filter((x: any) => x.tenant_id === r.tenant_id).map((x: any) => ({ eventId: x.event_id, provider: x.provider, type: x.type, occurredAt: asDate(x.occurred_at), receivedAt: asDate(x.received_at) })),
+        }));
+      },
       async overview(periodKey: string) {
         const counts = await pool.query(
           `SELECT (SELECT count(*)::int FROM foundation_tenants) AS tenants,

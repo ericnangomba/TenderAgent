@@ -1,4 +1,5 @@
 import { BetaPanel } from './BetaPanel';
+import { PaidClients } from './PaidClients';
 import React, { useEffect, useState } from 'react';
 import { Activity, Building2, Users, CreditCard, Gauge, Server } from 'lucide-react';
 
@@ -78,6 +79,8 @@ export const AdminDashboard: React.FC<{ onOpenAccount?: () => void }> = ({ onOpe
       {error && (
         <div className="bg-red-50 text-red-700 text-sm rounded-lg p-3">Could not load overview: {error}</div>
       )}
+
+      <PaidClients />
 
       <BetaPanel />
 
