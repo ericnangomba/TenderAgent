@@ -37,6 +37,15 @@ export const PrivacyNotice: React.FC<{ onBack: () => void }> = ({ onBack }) => {
         </p>
 
         <div className="mt-8">
+          <Section title="Who is responsible for your information">
+            <p>
+              TenderAgent&apos;s Information Officer is responsible for your
+              information. For any question about it, or to ask to see, correct
+              or remove it, write to tenderagent@jertinetech.co.za and mark the
+              message for the Information Officer.
+            </p>
+          </Section>
+
           <Section title="What your account stores">
             <p>
               Your account holds your email address, password (stored only as a
@@ -80,6 +89,16 @@ export const PrivacyNotice: React.FC<{ onBack: () => void }> = ({ onBack }) => {
             </p>
           </Section>
 
+          <Section title="Payments">
+            <p>
+              Paid plans are billed through Paystack. Card details are entered on
+              Paystack&apos;s page and are not seen or stored by TenderAgent.
+              TenderAgent keeps your plan, subscription status and the payment
+              events Paystack reports for your account, so it can show your plan
+              and apply it.
+            </p>
+          </Section>
+
           <Section title="Retention and deletion">
             <p>
               You can delete your saved company profile yourself at any time.
@@ -92,9 +111,12 @@ export const PrivacyNotice: React.FC<{ onBack: () => void }> = ({ onBack }) => {
               product today.
             </p>
             <p>
-              Backup behavior and data-residency guarantees are not stated here
-              because they are not yet settled at the platform level - ask before
-              relying on either.
+              Account data is held in a cloud database that is not located in
+              South Africa. Backup behavior and any promise about where data is
+              stored are not stated here because they are not yet settled at the
+              platform level - ask the Information Officer before relying on
+              either. If you believe your information has been handled unlawfully,
+              you may also complain to the Information Regulator (South Africa).
             </p>
           </Section>
 
