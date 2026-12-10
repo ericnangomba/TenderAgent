@@ -64,7 +64,7 @@ export function createMemoryRepos(): FoundationRepos {
       async accounts(query) {
         return [...usersById.values()].filter(u => u.email.includes(query.toLowerCase()) || tenants.get(u.tenantId)?.companyName.toLowerCase().includes(query.toLowerCase())).slice(0, 50).map(u => {
           const i = pilotInvites.get(u.id), e = entitlements.get(u.tenantId);
-          return { userId: u.id, tenantId: u.tenantId, email: u.email, companyName: tenants.get(u.tenantId)?.companyName || '', status: e?.planId === 'test_cohort' && (!pilotOpen(pilotCampaign, new Date()) || !e.currentPeriodEnd || e.currentPeriodEnd <= new Date()) ? 'cancelled' : e?.status || 'none', planId: e?.planId || null, analyses: usage.get(`${u.tenantId}:beta_pilot_v1`)?.analyses || 0, lookups: usage.get(`${u.tenantId}:beta_pilot_v1`)?.serpapiLookups || 0, hasSavedProfile: profiles.has(u.tenantId), issuedAt: i?.issuedAt || null, redeemedAt: i?.redeemedAt || null };
+          return { userId: u.id, tenantId: u.tenantId, email: u.email, companyName: tenants.get(u.tenantId)?.companyName || '', status: e?.planId === 'test_cohort' && (!pilotOpen(pilotCampaign, new Date()) || !e.currentPeriodEnd || e.currentPeriodEnd <= new Date()) ? 'cancelled' : e?.status || 'none', planId: e?.planId || null, analyses: usage.get(`${u.tenantId}:beta_pilot_v1`)?.analyses || 0, lookups: usage.get(`${u.tenantId}:beta_pilot_v1`)?.serpapiLookups || 0, hasSavedProfile: profiles.has(u.tenantId), issuedAt: i?.issuedAt || null, redeemedAt: i?.redeemedAt || null, signupRef: u.signupRef || null };
         });
       },
       async issue(i) {
