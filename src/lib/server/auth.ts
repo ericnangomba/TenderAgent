@@ -388,4 +388,4 @@ export function createAuthRouter(repos: FoundationRepos, config: FoundationConfi
   });
 
   return router;
-                                                             }
+}
