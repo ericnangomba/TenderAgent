@@ -48,6 +48,7 @@ export function BetaPanel() {
       {data?.accounts.map(account => <div key={account.userId} className="w-full border rounded-lg p-3 text-left break-words">
         <span className="block font-medium">{account.companyName}</span><span className="block text-sm">{account.email}</span>
         <span className="block text-xs mt-1">Usage {account.analyses}/20 analyses, {account.lookups}/0 paid lookups. Saved profile: {account.hasSavedProfile ? 'yes' : 'no'}.</span>
+        <span className="block text-xs mt-1">Source: {account.signupRef ? `Enquiry ${account.signupRef}` : 'no tracked source'}</span>
         <span className="block text-xs mt-1">{account.redeemedAt ? `Redeemed ${formatTime(account.redeemedAt)}; current stored status: ${account.status}` : account.issuedAt ? 'Code issued; awaiting redemption' : `Registered; access status: ${account.status}`}</span>
       </div>)}
     </div>
