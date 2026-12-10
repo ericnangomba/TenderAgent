@@ -11,6 +11,7 @@ const TenantSchema = new Schema({ _id: String, companyName: String, createdAt: D
 const UserSchema = new Schema({
   _id: String, tenantId: { type: String, index: true },
   email: { type: String, unique: true, index: true }, passwordHash: String, createdAt: Date,
+  signupRef: { type: String, default: null },
 }, { versionKey: false });
 const SessionSchema = new Schema({
   _id: String, userId: String, tenantId: String,
@@ -76,7 +77,7 @@ export function createMongoRepos(): FoundationRepos {
     users: {
       async create(u: User) {
         try {
-          await m.User.create({ _id: u.id, tenantId: u.tenantId, email: u.email.toLowerCase(), passwordHash: u.passwordHash, createdAt: u.createdAt });
+          await m.User.create({ _id: u.id, tenantId: u.tenantId, email: u.email.toLowerCase(), passwordHash: u.passwordHash, createdAt: u.createdAt, signupRef: u.signupRef ?? null });
         } catch (err: any) {
           if (err?.code === 11000) throw new Error('email_already_registered');
           throw err;
