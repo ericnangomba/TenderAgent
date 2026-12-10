@@ -1,7 +1,7 @@
 import type { Entitlement } from './repos/types';
 export interface PilotCampaign { id: string; startsAt: string; endsAt: string; createdBy: string }
 export interface PilotChange { action: 'started' | 'code_issued' | 'redeemed' | 'revoked' | 'start_failed' | 'issue_failed' | 'revoke_failed'; actorId: string; userId: string | null; at: string }
-export interface PilotAccount { userId: string; tenantId: string; email: string; companyName: string; status: string; planId: string | null; analyses: number; lookups: number; hasSavedProfile: boolean; issuedAt: string | null; redeemedAt: string | null; /** Enquiry ref from a tracked sign-up link; reporting only. */ signupRef: string | null }
+export interface PilotAccount { userId: string; tenantId: string; email: string; companyName: string; status: string; planId: string | null; analyses: number; lookups: number; hasSavedProfile: boolean; issuedAt: string | null; redeemedAt: string | null; /** Enquiry ref from a tracked sign-up link; reporting only. */ signupRef?: string | null }
 export interface PilotInvite { userId: string; tenantId: string; campaignId: string; codeHash: string; issuedBy: string; issuedAt: string; redeemedAt: string | null }
 export interface PilotStore {
   campaign(): Promise<PilotCampaign | null>;
