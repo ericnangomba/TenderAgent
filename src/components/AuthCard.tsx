@@ -38,10 +38,18 @@ export const AuthCard: React.FC<Props> = ({ onAuthChange, initialMode = 'login' 
     setBusy(true);
     setError(null);
     try {
+      // Enquiry reference carried by a tracked link (?ref=QD-1234). Sent only on
+      // sign-up and only when present; the server validates the shape and stores
+      // it for the operator's own reporting. It never grants anything.
+      const ref = new URLSearchParams(window.location.search).get('ref');
       const res = await fetch(`/api/auth/${mode === 'login' ? 'login' : 'signup'}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(mode === 'login' ? { email, password } : { email, password, companyName }),
+        body: JSON.stringify(
+          mode === 'login'
+            ? { email, password }
+            : { email, password, companyName, ...(ref ? { ref } : {}) },
+        ),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
