@@ -35,14 +35,14 @@ export function createPostgresPilot(pool: Pool): PilotStore {
       return stored;
     }); },
     async accounts(query) {
-      const rows = (await pool.query(`SELECT u.id,u.tenant_id,u.email,t.company_name,e.status,e.plan_id,e.current_period_end,i.issued_at,i.redeemed_at,COALESCE(usage.analyses,0) AS analyses,COALESCE(usage.serpapi_lookups,0) AS lookups,CASE WHEN p.tenant_id IS NULL THEN false ELSE true END AS has_profile
+      const rows = (await pool.query(`SELECT u.id,u.tenant_id,u.email,u.signup_ref,t.company_name,e.status,e.plan_id,e.current_period_end,i.issued_at,i.redeemed_at,COALESCE(usage.analyses,0) AS analyses,COALESCE(usage.serpapi_lookups,0) AS lookups,CASE WHEN p.tenant_id IS NULL THEN false ELSE true END AS has_profile
         FROM foundation_users u JOIN foundation_tenants t ON t.id=u.tenant_id
         LEFT JOIN foundation_entitlements e ON e.tenant_id=u.tenant_id
         LEFT JOIN foundation_beta_invites i ON i.user_id=u.id
         LEFT JOIN foundation_profiles p ON p.tenant_id=u.tenant_id
         LEFT JOIN foundation_usage_counters usage ON usage.tenant_id=u.tenant_id AND usage.period_key='beta_pilot_v1'
         WHERE u.email ILIKE $1 OR t.company_name ILIKE $1 ORDER BY u.created_at DESC,u.id LIMIT 50`, [`%${query}%`])).rows;
-      return rows.map(r => ({ userId:r.id,tenantId:r.tenant_id,email:r.email,companyName:r.company_name,status:r.plan_id==='test_cohort' && (!r.current_period_end || new Date(r.current_period_end)<=new Date()) ? 'cancelled' : r.status || 'none',planId:r.plan_id || null,analyses:Number(r.analyses),lookups:Number(r.lookups),hasSavedProfile:r.has_profile,issuedAt:r.issued_at ? new Date(r.issued_at).toISOString():null,redeemedAt:r.redeemed_at ? new Date(r.redeemed_at).toISOString():null }));
+      return rows.map(r => ({ userId:r.id,tenantId:r.tenant_id,email:r.email,companyName:r.company_name,status:r.plan_id==='test_cohort' && (!r.current_period_end || new Date(r.current_period_end)<=new Date()) ? 'cancelled' : r.status || 'none',planId:r.plan_id || null,analyses:Number(r.analyses),lookups:Number(r.lookups),hasSavedProfile:r.has_profile,issuedAt:r.issued_at ? new Date(r.issued_at).toISOString():null,redeemedAt:r.redeemed_at ? new Date(r.redeemed_at).toISOString():null,signupRef:r.signup_ref || null }));
     },
     async issue(i) { await transaction(async db => {
       const c = campaign((await db.query('SELECT * FROM foundation_beta_campaign WHERE singleton=1 FOR UPDATE')).rows[0]);
