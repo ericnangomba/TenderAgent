@@ -45,6 +45,10 @@ export interface User {
   email: string;
   passwordHash: string;
   createdAt: Date;
+  /** Enquiry reference the account signed up from (?ref=QD-1234), if any.
+   *  Reporting only: it is shown in the operator account list and never
+   *  grants access, credits or a plan. */
+  signupRef?: string | null;
 }
 
 export interface Session {

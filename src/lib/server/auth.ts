@@ -176,6 +176,11 @@ export function createAuthRouter(repos: FoundationRepos, config: FoundationConfi
   router.post('/auth/signup', async (req: Request, res: Response) => {
     try {
       const { email, password, companyName } = req.body || {};
+      // Enquiry reference from a tracked link (?ref=QD-1234). Anything that is
+      // not that exact shape is ignored rather than stored: this value is only
+      // reported to the operator and must never influence access.
+      const rawRef = typeof (req.body || {}).ref === 'string' ? (req.body.ref as string).trim() : '';
+      const signupRef = /^QD-\d{1,9}$/.test(rawRef) ? rawRef : null;
       if (typeof email !== 'string' || !EMAIL_RE.test(email)) {
         res.status(400).json({ success: false, error: 'valid email required' });
         return;
@@ -200,6 +205,7 @@ export function createAuthRouter(repos: FoundationRepos, config: FoundationConfi
         email: email.toLowerCase(),
         passwordHash: await hashPassword(password),
         createdAt: now,
+        signupRef,
       };
       await repos.tenants.create(tenant);
       await repos.users.create(user);

@@ -118,6 +118,9 @@ export async function ensurePostgresSchema(pool: PoolLike): Promise<void> {
   await pool.query(`ALTER TABLE foundation_sessions ADD COLUMN IF NOT EXISTS mfa_verified boolean NOT NULL DEFAULT false`);
   await pool.query(`ALTER TABLE foundation_sessions ADD COLUMN IF NOT EXISTS pending_mfa boolean NOT NULL DEFAULT false`);
   await pool.query(`ALTER TABLE foundation_mfa ADD COLUMN IF NOT EXISTS last_totp_counter bigint NOT NULL DEFAULT -1`);
+  // Enquiry reference captured at sign-up from a tracked link. Reporting only:
+  // nothing reads it for entitlement or usage.
+  await pool.query(`ALTER TABLE foundation_users ADD COLUMN IF NOT EXISTS signup_ref text`);
 }
 
 /** Connect a real Postgres and apply the schema before serving.
@@ -297,8 +300,8 @@ export function createPostgresRepos(pool: PoolLike, tenantConstraintsReady = fal
         // same case-insensitive uniqueness the memory driver applies.
         try {
           await pool.query(
-            'INSERT INTO foundation_users (id, tenant_id, email, password_hash, created_at) VALUES ($1, $2, $3, $4, $5)',
-            [u.id, u.tenantId, u.email.toLowerCase(), u.passwordHash, u.createdAt],
+            'INSERT INTO foundation_users (id, tenant_id, email, password_hash, created_at, signup_ref) VALUES ($1, $2, $3, $4, $5, $6)',
+            [u.id, u.tenantId, u.email.toLowerCase(), u.passwordHash, u.createdAt, u.signupRef ?? null],
           );
         } catch (err: any) {
           if (err?.code === '23505') throw new Error('email_already_registered');
@@ -308,12 +311,12 @@ export function createPostgresRepos(pool: PoolLike, tenantConstraintsReady = fal
       async getByEmail(email: string) {
         const { rows } = await pool.query('SELECT * FROM foundation_users WHERE email = $1', [email.toLowerCase()]);
         const r = rows[0];
-        return r ? { id: r.id, tenantId: r.tenant_id, email: r.email, passwordHash: r.password_hash, createdAt: asDate(r.created_at) } : null;
+        return r ? { id: r.id, tenantId: r.tenant_id, email: r.email, passwordHash: r.password_hash, createdAt: asDate(r.created_at), signupRef: r.signup_ref ?? null } : null;
       },
       async getById(id: string) {
         const { rows } = await pool.query('SELECT * FROM foundation_users WHERE id = $1', [id]);
         const r = rows[0];
-        return r ? { id: r.id, tenantId: r.tenant_id, email: r.email, passwordHash: r.password_hash, createdAt: asDate(r.created_at) } : null;
+        return r ? { id: r.id, tenantId: r.tenant_id, email: r.email, passwordHash: r.password_hash, createdAt: asDate(r.created_at), signupRef: r.signup_ref ?? null } : null;
       },
     },
     mfa: {
