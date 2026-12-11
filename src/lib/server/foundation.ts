@@ -387,13 +387,26 @@ export function createFoundation(options: FoundationOptions = {}): Foundation {
     if (blocked) { res.status(400).json({ success: false, error: blocked }); return; }
     const actor = await repos.users.getById(req.auth!.userId).catch(() => null);
     try {
-      const removed = await repos.accountRemoval.remove(
-        { userId: target.id, tenantId: target.tenantId, email: target.email, companyName: tenant.companyName },
-        { userId: req.auth!.userId, email: actor?.email || '' },
-        new Date(),
-      );
+      // The same shape DELETE /api/account uses: take the tenant's exclusive
+      // work lease so no in-flight request is still holding this tenant's state,
+      // and erase the in-process ephemeral data once the rows are gone. Without
+      // the lease a removal could run underneath a request that is still
+      // working on the account it is deleting.
+      const removed = await coordinator.run(target.tenantId, true, async () => {
+        const result = await repos.accountRemoval!.remove(
+          { userId: target.id, tenantId: target.tenantId, email: target.email, companyName: tenant.companyName },
+          { userId: req.auth!.userId, email: actor?.email || '' },
+          new Date(),
+        );
+        options.eraseEphemeral?.(target.tenantId);
+        return result;
+      });
       res.json({ success: true, removed });
     } catch (err: any) {
+      if (err instanceof AccountDeletionError) {
+        res.status(err.status).json({ success: false, error: err.code });
+        return;
+      }
       const code = err?.message === 'account_not_found' ? 'account_not_found'
         : err?.message === 'billing_resolution_required' ? 'billing_resolution_required'
         : 'account_removal_unconfirmed';
