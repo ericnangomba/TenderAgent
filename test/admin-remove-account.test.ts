@@ -82,6 +82,10 @@ test('an unknown account is not found', async () => {
 test('removing an account deletes it, records who was removed and by whom, and grants nothing', async () => {
   const operator = await admin();
   const target = await signup(t.baseUrl, 'target-removed@example.com', 'correct horse 9');
+  // A comped beta entitlement is exactly what an operator-removed account can
+  // still be holding; it must go with the account, and it must not leave a
+  // restore-reconciliation ledger row behind the way the self-serve erasure does.
+  await t.foundation.repos.entitlements.put({ tenantId: target.tenantId, planId: 'test_cohort', status: 'active', currentPeriodEnd: null, cancelAtPeriodEnd: false, providerName: 'operator_comp', providerSubscriptionRef: null, refundedAt: null, lastEventAt: null, lastEventId: null, updatedAt: new Date() });
   const before = await accounts(operator.cookie);
   assert.ok(before.some(a => a.email === 'target-removed@example.com'));
   const beforeCount = before.length;
@@ -106,10 +110,24 @@ test('removing an account deletes it, records who was removed and by whom, and g
     body: JSON.stringify({ email: 'target-removed@example.com', password: 'correct horse 9' }),
   });
   assert.equal(login.status, 401);
-  assert.equal(await t.foundation.repos.entitlements.get(target.tenantId), null);
+  assert.equal(await t.foundation.repos.entitlements.get(target.tenantId), null, 'the entitlement went with the account');
+  const ledger = await t.foundation.repos.deletionLedger!.list();
+  assert.ok(!ledger.some(entry => entry.tenantId === target.tenantId), 'an operator removal writes no restore-reconciliation ledger row');
   for (const account of after) {
     assert.equal(account.planId, null, `no plan granted to ${account.email}`);
   }
+});
+
+test('a paid subscription is refused by the store, and nothing is removed', async () => {
+  const operator = await admin();
+  const target = await signup(t.baseUrl, 'target-paid@example.com', 'correct horse 9');
+  await t.foundation.repos.entitlements.put({ tenantId: target.tenantId, planId: 'pro', status: 'active', currentPeriodEnd: new Date(Date.now() + 20 * 86400000), cancelAtPeriodEnd: false, providerName: 'paystack', providerSubscriptionRef: 'sub_live_1', refundedAt: null, lastEventAt: null, lastEventId: null, updatedAt: new Date() });
+  const attempt = await remove(operator.cookie, { userId: target.userId, tenantId: target.tenantId, confirmation: 'target-paid@example.com' });
+  assert.equal(attempt.status, 409);
+  assert.equal(attempt.body.error, 'billing_resolution_required');
+  const list = await accounts(operator.cookie);
+  assert.ok(list.some(a => a.email === 'target-paid@example.com'), 'the paid account survives a refused removal');
+  assert.ok(await t.foundation.repos.entitlements.get(target.tenantId), 'its entitlement is untouched');
 });
 
 test('the last-administrator rule refuses before anything is deleted', () => {
