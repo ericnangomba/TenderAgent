@@ -6,6 +6,7 @@ import type { FoundationRepos } from './types';
 import { createMemoryRepos } from './memory';
 import { createMongoRepos, connectMongo } from './mongo';
 import { createPostgresRepos, connectPostgres } from './postgres';
+import { createPostgresAccountRemoval } from './postgresRemoval';
 
 export async function createStoreRepos(config: FoundationConfig): Promise<FoundationRepos> {
   if (config.store === 'postgres') {
@@ -15,7 +16,10 @@ export async function createStoreRepos(config: FoundationConfig): Promise<Founda
         const counts = await migrateProfilePins(pool, config.profileFieldKey);
         console.log('[Profile PIN migration]', counts);
       }
-      return createPostgresRepos(pool, config.accountDeletionEnabled);
+      const repos = createPostgresRepos(pool, config.accountDeletionEnabled);
+      // Operator removal needs a real transaction, which the PoolLike surface
+      // does not expose, so it is wired here with the concrete pool.
+      return { ...repos, accountRemoval: createPostgresAccountRemoval(pool) };
     } catch (error) {
       try { await pool.end(); } catch { /* preserve sanitized bootstrap failure */ }
       throw error; // bootstrap rejects before any HTTP listener is opened
