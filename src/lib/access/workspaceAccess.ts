@@ -17,13 +17,24 @@ export function toolsAvailable(account: WorkspaceAccount | null, isAdmin = false
   const end = account.entitlement.currentPeriodEnd;
   return Boolean(end && Number.isFinite(Date.parse(end)) && now < Date.parse(end));
 }
-export function accessGuidance(account: WorkspaceAccount | null, failed = false) {
-  if (!account) return { title: failed ? 'Access could not be checked' : 'Checking your access', body: failed ? 'Analysis tools stay locked until access is confirmed. Retry the access check. You can still complete your company information.' : 'You can complete your company information while we check your account.' };
+/**
+ * 'pending' means we have not read the account yet: the UI must show a plain
+ * loading state and must never describe the account (no plan, no subscription)
+ * before the server has answered.
+ */
+export type AccessTone = 'pending' | 'blocked' | 'ok';
+
+export function accessGuidance(account: WorkspaceAccount | null, failed = false): { title: string; body: string; tone: AccessTone } {
+  if (!account) {
+    return failed
+      ? { title: 'Access could not be checked', body: 'Analysis tools stay locked until access is confirmed. Retry the access check. You can still complete your company information.', tone: 'blocked' }
+      : { title: 'Checking your access', body: 'You can complete your company information while we check your account.', tone: 'pending' };
+  }
   if (account.freemium) {
     const included = account.freemium.includedAnalyses;
     const used = account.usage?.analyses ?? 0;
-    if (used < included) return { title: 'Free plan', body: `You have ${included - used} of ${included} free analyses left this month. Use public or synthetic tender documents only.` };
-    return { title: `You have used your ${included} free analyses this month`, body: 'Your free analyses reset on the first of next month. A paid plan with more analyses is planned; payments are not connected yet, so no payment can be taken here.' };
+    if (used < included) return { title: 'Free plan', body: `You have ${included - used} of ${included} free analyses left this month. Use public or synthetic tender documents only.`, tone: 'ok' };
+    return { title: `You have used your ${included} free analyses this month`, body: 'Your free analyses reset on the first of next month. A paid plan with more analyses is planned; payments are not connected yet, so no payment can be taken here.', tone: 'blocked' };
   }
-  return { title: 'Please subscribe to get access to tools', body: `Analysis tools need an active subscription. You can complete your company information now. Paid subscriptions are not connected yet, so no payment can be taken here. Contact ${SUPPORT_EMAIL} about access.` };
+  return { title: 'Please subscribe to get access to tools', body: `Analysis tools need an active subscription. You can complete your company information now. Paid subscriptions are not connected yet, so no payment can be taken here. Contact ${SUPPORT_EMAIL} about access.`, tone: 'blocked' };
 }

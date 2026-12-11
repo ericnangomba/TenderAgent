@@ -9,6 +9,8 @@ interface AccountProps {
   isDarkMode: boolean;
   operationsMode?: boolean;
   accessInfo?: WorkspaceAccount | null;
+  /** The account has not been read yet: show a loading state, never "no subscription". */
+  accessPending?: boolean;
   onAccessChange?: (account: WorkspaceAccount | null) => void;
   auth: AuthState | null;
   onAuthChange: (auth: AuthState | null) => void;
@@ -64,7 +66,7 @@ export const BillingReturnBanner: React.FC<{ isDarkMode: boolean; state: Billing
   );
 };
 
-export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange, operationsMode = false, onAccessChange, accessInfo }) => {
+export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange, operationsMode = false, onAccessChange, accessInfo, accessPending = false }) => {
   const [info, setInfo] = useState<AccountInfo | null>(null);
   const [accountDeleteOpen, setAccountDeleteOpen] = useState(false);
   const [deletePassword, setDeletePassword] = useState('');
@@ -400,10 +402,16 @@ export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange
           <h3 className={`text-sm font-bold uppercase tracking-wider ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>Access and billing</h3>
         </div>
         <div className="flex items-center gap-2.5">
-          {status === 'active'
-            ? <CheckCircle2 className={`w-4 h-4 ${isDarkMode ? 'text-emerald-400' : 'text-emerald-600'}`} />
-            : <AlertCircle className={`w-4 h-4 ${isDarkMode ? 'text-amber-400' : 'text-amber-600'}`} />}
-          <span className={`text-sm font-medium ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>{info?.freemium ? 'Free plan' : info?.entitlement?.planId === 'test_cohort' ? (status === 'active' ? 'Free access active' : 'No active subscription') : statusLabel[status] || status}</span>
+          {accessPending
+            ? <span className={`w-2 h-2 rounded-full animate-pulse ${isDarkMode ? 'bg-slate-500' : 'bg-stone-300'}`} aria-hidden="true" />
+            : status === 'active'
+              ? <CheckCircle2 className={`w-4 h-4 ${isDarkMode ? 'text-emerald-400' : 'text-emerald-600'}`} />
+              : <AlertCircle className={`w-4 h-4 ${isDarkMode ? 'text-amber-400' : 'text-amber-600'}`} />}
+          <span className={`text-sm font-medium ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`} aria-live="polite">
+            {accessPending
+              ? 'Checking your plan...'
+              : info?.freemium ? 'Free plan' : info?.entitlement?.planId === 'test_cohort' ? (status === 'active' ? 'Free access active' : 'No active subscription') : statusLabel[status] || status}
+          </span>
         </div>
         {info?.freemium?.resetsAt && (
           <p className={`text-xs mt-2 ${isDarkMode ? 'text-slate-500' : 'text-slate-500'}`}>
@@ -415,9 +423,9 @@ export const Account: React.FC<AccountProps> = ({ isDarkMode, auth, onAuthChange
             Access ends {new Date(info.entitlement.currentPeriodEnd).toLocaleString('en-ZA', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' })}
           </p>
         )}
-        {info?.paymentsAvailable
+        {!accessPending && (info?.paymentsAvailable
           ? <p className="text-xs mt-3 text-slate-500">Card payments are handled on Paystack's secure page. TenderAgent never sees your card details.</p>
-          : <p className="text-xs mt-3 text-slate-500">Real payments are not connected. No card is collected and no paid subscription starts.</p>}
+          : info ? <p className="text-xs mt-3 text-slate-500">Real payments are not connected. No card is collected and no paid subscription starts.</p> : null)}
         {(info?.freemium || info?.entitlement?.planId === 'test_cohort') && <p className="text-xs mt-2 text-slate-500">Public or synthetic documents only. No paid searches. The exact analysis engine the server used is shown on every result. Check the source tender before relying on results.</p>}
         {(info?.freemium || info?.allowances) && info && (
           <div className={`mt-4 pt-4 border-t ${isDarkMode ? 'border-slate-800' : 'border-slate-100'}`}>

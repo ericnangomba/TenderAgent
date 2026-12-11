@@ -148,8 +148,8 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
           <div className={`mb-4 p-2.5 rounded-lg border text-xs ${feedStatus.lastError ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'} dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200`}>
             {feedStatus.lastSyncedAt
               ? <span>Updated {new Date(feedStatus.lastSyncedAt).toLocaleString()} from {feedStatus.source}. {feedStatus.openCount} open tenders.</span>
-              : <span>Waiting for the first update from {feedStatus.source}.</span>}
-            {feedStatus.lastError && <span> Last update failed ({feedStatus.lastError}); showing the previous list.</span>}
+              : <span>{feedStatus.lastError ? 'The tender list has not loaded yet.' : `Waiting for the first update from ${feedStatus.source}.`}</span>}
+            {feedStatus.lastError && <span> The last update could not reach the National Treasury site ({feedStatus.lastError}). {feedStatus.openCount > 0 ? 'The previous list is shown.' : 'You can still upload a tender document in the RFP Analyzer.'}</span>}
             {syncStatus && syncStatus.refreshed === false && <span> Refreshed recently; try again in a few minutes.</span>}
           </div>
         )}

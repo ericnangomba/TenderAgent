@@ -77,6 +77,9 @@ export const Landing: React.FC<Props> = ({ onAuthChange }) => {
             checklist and a structured bid skeleton, so a small business can see
             exactly what a tender demands before deciding to bid.
           </p>
+          <p className="mt-5 text-sm font-semibold text-emerald-800">
+            Free to try: 3 tender checks a month, no card needed.
+          </p>
 
         </section>
 

@@ -109,6 +109,10 @@ export default function App() {
   }, [access]);
   const toolsUnlocked = toolsAvailable(access, Boolean(auth?.isAdmin));
   const guidance = accessGuidance(access, accessFailed);
+  // A signed-in account whose entitlement has not come back yet is still loading.
+  // Nothing in the UI may describe the account (no plan, no subscription) before
+  // the server has answered.
+  const accessPending = Boolean(auth) && !auth?.isAdmin && !operationsMode && access === null && !accessFailed;
   const safeTab = toolsUnlocked || ['account', 'vault'].includes(activeTab) ? activeTab : 'account';
   const navigate = (tab: TabKey) => setActiveTab(toolsUnlocked || ['account', 'vault'].includes(tab) ? tab : 'account');
 
@@ -307,6 +311,7 @@ export default function App() {
         isAdmin={Boolean(auth?.isAdmin)}
         operationsMode={operationsMode}
         toolsLocked={!toolsUnlocked}
+        accessPending={accessPending}
         onSwitchWorkspace={() => { setCustomerMode(!customerMode); setActiveTab(customerMode ? 'admin' : 'analyzer'); }}
         isSampleProfile={!auth}
       />
@@ -328,7 +333,13 @@ export default function App() {
 
         {/* View Workspace: one view's failure must never blank the app */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
-          {!operationsMode && !toolsUnlocked && <section role="status" aria-live="polite" className="mb-6 rounded-2xl border-2 border-amber-400 bg-amber-50 p-5 text-amber-950">
+          {!operationsMode && accessPending && (
+            <section role="status" aria-live="polite" className={`mb-6 rounded-2xl border px-5 py-4 flex items-center gap-3 text-sm ${isDarkMode ? 'border-slate-800 bg-slate-900 text-slate-400' : 'border-stone-200 bg-white text-stone-500'}`}>
+              <span className={`w-2 h-2 rounded-full animate-pulse ${isDarkMode ? 'bg-slate-500' : 'bg-stone-300'}`} aria-hidden="true" />
+              <span>Checking your workspace. This takes a moment.</span>
+            </section>
+          )}
+          {!operationsMode && !accessPending && !toolsUnlocked && <section role="status" aria-live="polite" className="mb-6 rounded-2xl border-2 border-amber-400 bg-amber-50 p-5 text-amber-950">
             <h2 className="text-xl font-semibold">{guidance.title}</h2>
             <p className="mt-2 text-sm leading-relaxed">{guidance.body}</p>
             <div className="mt-4 flex flex-wrap gap-3">
@@ -432,6 +443,7 @@ export default function App() {
               onAuthChange={handleAuthChange}
               operationsMode={operationsMode}
               accessInfo={access}
+              accessPending={accessPending}
               onAccessChange={setAccess}
             />
           )}

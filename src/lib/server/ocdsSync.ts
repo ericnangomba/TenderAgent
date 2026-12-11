@@ -96,6 +96,8 @@ export interface FetchOpenOptions {
   maxPages?: number;
   /** Pause between retries of a failing page (ms). */
   retryDelayMs?: number;
+  /** How long one page may take before it is treated as no answer (ms). */
+  attemptTimeoutMs?: number;
   /** 'auto' (default): portal first, OCDS as fallback. */
   source?: 'auto' | 'ocds' | 'portal';
 }
@@ -107,6 +109,54 @@ export interface OpenTendersResult {
 
 const fmt = (d: Date) => d.toISOString().slice(0, 10);
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+const DEFAULT_ATTEMPT_TIMEOUT_MS = 12000;
+
+/**
+ * Read one JSON page, retrying only what retrying can fix.
+ *
+ * The Treasury API answers 500 for some pages at random, so an error STATUS is
+ * retried. A thrown network or TLS error is different: the host is not
+ * answering at all, and retrying the same page just makes a dead upstream look
+ * like a slow one. Those fail the page immediately, so a sync against an
+ * unreachable Treasury finishes in seconds instead of minutes and can report
+ * the truth while it does.
+ */
+async function readJsonPage(
+  doFetch: typeof fetch,
+  url: string,
+  attemptTimeoutMs: number,
+  retryDelayMs: number
+): Promise<{ body: any; status: number }> {
+  let status = 0;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    let res: any;
+    try {
+      res = await doFetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(attemptTimeoutMs) });
+    } catch {
+      return { body: null, status };
+    }
+    status = res.status;
+    if (res.ok) {
+      try { return { body: await res.json(), status }; } catch { /* truncated body: retry */ }
+    }
+    if (attempt < 3) await sleep(retryDelayMs);
+  }
+  return { body: null, status };
+}
+
+/**
+ * One failure message that names every source that was tried. Naming only the
+ * last one reads as if the first source worked, which is how "OCDS API answered
+ * no response" hid the fact that the portal had failed too.
+ */
+export function describeFeedFailure(portalErr: unknown, ocdsErr: unknown, source?: string): string {
+  const ocds = String((ocdsErr as any)?.message || ocdsErr);
+  if (source === 'ocds') return ocds;
+  const portal = String((portalErr as any)?.message || portalErr);
+  const silent = (m: string) => /no response/i.test(m);
+  if (silent(portal) && silent(ocds)) return 'the portal and the open-data API both gave no response';
+  return `portal: ${portal}; open-data API: ${ocds}`;
+}
 
 /**
  * Pull recent releases and keep only tenders still open at `now`, deduped by
@@ -123,6 +173,7 @@ export async function fetchOpenTenders(opts: FetchOpenOptions = {}): Promise<Ope
   const retryDelay = opts.retryDelayMs ?? 1500;
   const from = fmt(new Date(now.getTime() - days * 86400000));
   const to = fmt(new Date(now.getTime() + 86400000));
+  const attemptTimeout = opts.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
 
   const byId = new Map<string, OcdsTenderRecord>();
   let failedPages = 0;
@@ -130,15 +181,9 @@ export async function fetchOpenTenders(opts: FetchOpenOptions = {}): Promise<Ope
   let lastStatus = 0;
   for (let page = 1; page <= maxPages; page++) {
     const url = `${OCDS_BASE}?PageNumber=${page}&PageSize=${pageSize}&dateFrom=${from}&dateTo=${to}`;
-    let body: any = null;
-    for (let attempt = 1; attempt <= 3 && !body; attempt++) {
-      try {
-        const res = await doFetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(30000) });
-        lastStatus = res.status;
-        if (res.ok) body = await res.json();
-      } catch { /* retry */ }
-      if (!body && attempt < 3) await sleep(retryDelay);
-    }
+    const read = await readJsonPage(doFetch, url, attemptTimeout, retryDelay);
+    if (read.status) lastStatus = read.status;
+    const body = read.body;
     if (!body) { failedPages += 1; if (failedPages >= 3 && okPages === 0) break; continue; }
     okPages += 1;
     const releases: any[] = Array.isArray(body?.releases) ? body.releases : [];
@@ -225,6 +270,7 @@ export async function fetchPortalOpenTenders(opts: FetchOpenOptions = {}): Promi
   const maxPages = opts.maxPages ?? 40;
   const retryDelay = opts.retryDelayMs ?? 1500;
   const politeDelay = opts.retryDelayMs === 0 ? 0 : 400;
+  const attemptTimeout = opts.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
   const byRef = new Map<string, OcdsTenderRecord>();
   let failedPages = 0;
   let okPages = 0;
@@ -232,16 +278,10 @@ export async function fetchPortalOpenTenders(opts: FetchOpenOptions = {}): Promi
   let total = Infinity;
   for (let page = 0; page < maxPages && page * length < total; page++) {
     const url = `${PORTAL_BASE}/Home/PaginatedTenderOpportunities?draw=${page + 1}&start=${page * length}&length=${length}&status=1&order%5B0%5D%5Bcolumn%5D=2&order%5B0%5D%5Bdir%5D=desc`;
-    let body: any = null;
-    for (let attempt = 1; attempt <= 3 && !body; attempt++) {
-      try {
-        const res = await doFetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(30000) });
-        lastStatus = res.status;
-        if (res.ok) body = await res.json();
-      } catch { /* retry */ }
-      if (!body && attempt < 3) await sleep(retryDelay);
-    }
-    if (!body || !Array.isArray(body.data)) { failedPages += 1; body = null; if (okPages === 0 && failedPages >= 2) break; continue; }
+    const read = await readJsonPage(doFetch, url, attemptTimeout, retryDelay);
+    if (read.status) lastStatus = read.status;
+    const body = read.body;
+    if (!body || !Array.isArray(body.data)) { failedPages += 1; if (okPages === 0 && failedPages >= 2) break; continue; }
     okPages += 1;
     if (typeof body.recordsTotal === 'number') total = body.recordsTotal;
     for (const row of body.data) {
@@ -275,8 +315,12 @@ export async function refreshOcdsFeed(
     } catch (portalErr) {
       if (opts.source === 'portal') throw portalErr;
       // Portal JSON is undocumented and may change: fall back to the official open-data API.
-      result = await fetchOpenTenders({ ...opts, now });
-      sourceLabel = OCDS_SOURCE_LABEL;
+      try {
+        result = await fetchOpenTenders({ ...opts, now });
+        sourceLabel = OCDS_SOURCE_LABEL;
+      } catch (ocdsErr) {
+        throw new Error(describeFeedFailure(portalErr, ocdsErr, opts.source));
+      }
     }
     const { records, failedPages } = result;
     status.source = sourceLabel;

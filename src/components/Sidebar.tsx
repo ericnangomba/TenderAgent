@@ -18,6 +18,8 @@ interface SidebarProps {
   isAdmin?: boolean;
   operationsMode?: boolean;
   toolsLocked?: boolean;
+  /** The account has not been read yet: show a loading state, never a lock. */
+  accessPending?: boolean;
   onSwitchWorkspace?: () => void;
   userProfile: IUserProfile;
   isProcessing?: boolean;
@@ -48,6 +50,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   isAdmin = false,
   operationsMode = false,
   toolsLocked = false,
+  accessPending = false,
   onSwitchWorkspace,
   userProfile,
   isSampleProfile,
@@ -220,13 +223,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               {sec.items.map((item) => {
                 const Icon = item.icon;
                 const locked = toolsLocked && !['vault', 'account'].includes(item.key);
+                const pending = Boolean(accessPending) && !['vault', 'account'].includes(item.key);
                 const isActive = activeTab === item.key;
 
                 return (
                   <button
                     key={item.key}
                     disabled={locked}
-                    title={locked ? 'Activate access in Account to unlock this tool' : undefined}
+                    title={locked ? (pending ? 'Checking your access' : 'Activate access in Account to unlock this tool') : undefined}
                     onClick={() => {
                       setActiveTab(item.key);
                       onCloseMobile();
@@ -251,7 +255,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             ? isDarkMode ? 'text-slate-400' : 'text-emerald-600'
                             : isDarkMode ? 'text-slate-500' : 'text-slate-400'
                           }`}>
-                          {locked ? 'Locked - activate in Account' : item.description}
+                          {pending ? 'Checking access' : locked ? 'Locked - activate in Account' : item.description}
                         </div>
                       </div>
                     </div>
