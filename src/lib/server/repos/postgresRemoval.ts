@@ -68,6 +68,22 @@ export function createPostgresAccountRemoval(pool: Pool): AccountRemovalStore {
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
           [removal.id, removal.userId, removal.tenantId, removal.email, removal.companyName, removal.removedAt, removal.removedByUserId, removal.removedByEmail],
         );
+        // Production runs without the tenant foreign keys (they are only added
+        // when account deletion is enabled, which production refuses), so the
+        // account's own rows are removed explicitly rather than trusted to
+        // cascade. Without this the login row survives and the removed person
+        // can still sign in.
+        const owned = [
+          'DELETE FROM foundation_sessions WHERE tenant_id=$1',
+          'DELETE FROM foundation_mfa WHERE tenant_id=$1',
+          'DELETE FROM foundation_profiles WHERE tenant_id=$1',
+          'DELETE FROM foundation_usage_counters WHERE tenant_id=$1',
+          'DELETE FROM foundation_billing_events WHERE tenant_id=$1',
+          'DELETE FROM foundation_applications WHERE tenant_id=$1',
+          'DELETE FROM foundation_beta_invites WHERE tenant_id=$1',
+          'DELETE FROM foundation_users WHERE tenant_id=$1',
+        ];
+        for (const sql of owned) await db.query(sql, [target.tenantId]);
         await db.query('DELETE FROM foundation_tenants WHERE id=$1', [target.tenantId]);
         return removal;
       });
