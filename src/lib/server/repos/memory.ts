@@ -32,9 +32,25 @@ export function createMemoryRepos(): FoundationRepos {
     accountRemoval: {
       async remove(target, actor, now) {
         if (!tenants.has(target.tenantId)) throw new Error('account_not_found');
-        // Same erasure the self-serve path uses, then the record. Synchronous,
-        // so no partially removed account can interleave with another request.
-        await repos.accountDeletion!.erase(target.tenantId);
+        // The same rows the Postgres driver removes, in the same order, and the
+        // same refusal for a paid subscription. Deliberately NOT the self-serve
+        // erasure: that one also writes a restore-reconciliation ledger row,
+        // which an operator removal does not, and delegating to it made this
+        // store claim coverage the real database did not have.
+        if (hasExternalBilling(entitlements.get(target.tenantId)?.providerName, entitlements.get(target.tenantId)?.providerSubscriptionRef)
+          || [...billingEventIds.values()].some(e => e.tenantId === target.tenantId && hasExternalBilling(e.provider))) {
+          throw new Error('billing_resolution_required');
+        }
+        for (const [id, u] of usersById) if (u.tenantId === target.tenantId) { usersById.delete(id); usersByEmail.delete(u.email.toLowerCase()); }
+        for (const [uid, m] of mfaByUserId) if (m.tenantId === target.tenantId) mfaByUserId.delete(uid);
+        for (const [id, v] of sessionsById) if (v.tenantId === target.tenantId) { sessionsById.delete(id); sessionsByToken.delete(v.tokenHash); }
+        for (const [id, v] of applications) if (v.tenantId === target.tenantId) applications.delete(id);
+        for (const [id, v] of usage) if (v.tenantId === target.tenantId) usage.delete(id);
+        for (const [id, v] of billingEventIds) if (v.tenantId === target.tenantId) billingEventIds.delete(id);
+        for (const [id, invite] of pilotInvites) if (invite.tenantId === target.tenantId) pilotInvites.delete(id);
+        profiles.delete(target.tenantId);
+        entitlements.delete(target.tenantId);
+        tenants.delete(target.tenantId);
         const removal: AccountRemoval = {
           id: `removal-${accountRemovals.length + 1}-${now.getTime()}`,
           userId: target.userId, tenantId: target.tenantId, email: target.email,
