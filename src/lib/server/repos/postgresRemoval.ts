@@ -81,6 +81,10 @@ export function createPostgresAccountRemoval(pool: Pool): AccountRemovalStore {
           'DELETE FROM foundation_billing_events WHERE tenant_id=$1',
           'DELETE FROM foundation_applications WHERE tenant_id=$1',
           'DELETE FROM foundation_beta_invites WHERE tenant_id=$1',
+          // Only mock or operator_comp rows can reach here: a paid subscription
+          // is refused above. Leaving the row behind would point a dead tenant
+          // at a live entitlement.
+          'DELETE FROM foundation_entitlements WHERE tenant_id=$1',
           'DELETE FROM foundation_users WHERE tenant_id=$1',
         ];
         for (const sql of owned) await db.query(sql, [target.tenantId]);
