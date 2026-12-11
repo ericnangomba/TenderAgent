@@ -4,6 +4,7 @@ import type {
 import { AccountDeletionError, hasExternalBilling } from '../accountLifecycle';
 import { pilotOpen, pilotEntitlement, matchingPilotEntitlement, type PilotCampaign, type PilotInvite, type PilotChange } from '../betaPilot';
 import type { BidApplication } from '../readiness';
+import { createMemoryFeedSnapshotStore } from '../feedSnapshot';
 
 export function createMemoryRepos(): FoundationRepos {
   const tenants = new Map<string, Tenant>();
@@ -26,6 +27,7 @@ export function createMemoryRepos(): FoundationRepos {
   const clone = <T>(v: T): T => structuredClone(v);
 
   const repos: FoundationRepos = {
+    feedSnapshot: createMemoryFeedSnapshotStore(),
     deletionLedger: {
       async list() { return [...deletionLedger.values()].map((e) => ({ ...e })); },
     },

@@ -14,6 +14,7 @@ import { AccountDeletionError } from '../accountLifecycle';
 import type {
   FoundationRepos, Tenant, User, Session, Entitlement, BillingEventRecord, UsageCounter, TenantProfile, DeletionLedgerEntry, MfaRecord } from './types';
 import type { BidApplication } from '../readiness';
+import { createPostgresFeedSnapshotStore } from '../feedSnapshot';
 
 /** Minimal pool surface so pg-mem adapters work in tests. */
 export interface PoolLike {
@@ -271,6 +272,7 @@ function toApplication(row: any): BidApplication {
 export function createPostgresRepos(pool: PoolLike, tenantConstraintsReady = false): FoundationRepos {
   return {
     pilot: typeof (pool as any).connect === 'function' ? createPostgresPilot(pool as any) : undefined,
+    feedSnapshot: createPostgresFeedSnapshotStore(pool),
     accountDeletion: tenantConstraintsReady && typeof (pool as any).connect === 'function' ? {
       erase: (tenantId: string) => erasePostgresTenant(pool as DeletionPool, tenantId),
     } : undefined,

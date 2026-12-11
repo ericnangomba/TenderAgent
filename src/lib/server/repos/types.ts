@@ -161,6 +161,10 @@ export interface FoundationRepos {
    *  rows too, so the operator ALSO keeps an external copy (see
    *  docs/DATA_LIFECYCLE.md); this table is the in-database cross-check. */
   deletionLedger?: { list(): Promise<DeletionLedgerEntry[]> };
+  /** The last good tender feed, so a redeploy or a Treasury outage shows the
+   *  list we already had instead of an empty page. Absent on a driver that
+   *  cannot keep it: the feed then behaves exactly as it did before. */
+  feedSnapshot?: import('../feedSnapshot').FeedSnapshotStore;
 
   /** Atomic first grant only. Existing/revoked/paid entitlements are never replaced. */
   beta?: { redeem(e: Entitlement): Promise<void> };

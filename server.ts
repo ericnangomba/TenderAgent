@@ -8,6 +8,7 @@ import dotenv from 'dotenv';
 import { executeRfpPipeline, inMemoryTenderStore, activeLlmConfig, resolveServerLlmConfig, publicLlmConfigView } from './src/lib/agents/mastraEngine';
 import { encryptProfileFields, decryptProfileFields, fieldEncryptionEnabled, profileForClient, prepareProfileSave } from './src/lib/server/fieldCrypto';
 import { createFeedStatus, refreshOcdsFeed } from './src/lib/server/ocdsSync';
+import { restoreFeedSnapshot, saveFeedSnapshot } from './src/lib/server/feedSnapshot';
 import { extractTextFromPdf, isRawPdfString, parseRawPdfString } from './src/lib/services/documentParser';
 import { detectLocalModels } from './src/lib/services/localModelDetector';
 import { registerTenderFeedRoutes } from './src/lib/server/tenderFeed';
@@ -400,7 +401,19 @@ registerParseJobRoutes(app);
 // Tender feed (sync + tenant-aware listing) - shared implementation with the
 // test harness so route security is exercised against the real handlers.
 const feedStatus = createFeedStatus();
-const refreshFeed = () => refreshOcdsFeed(inMemoryTenderStore, feedStatus, { days: 60 });
+const feedSnapshot = foundation.repos.feedSnapshot;
+// Put the last good list back before the first sync of this process. A redeploy
+// during a Treasury outage then shows the tenders we already had, with the time
+// of the sync that actually produced them, instead of an empty page.
+const feedRestored = await restoreFeedSnapshot(feedSnapshot, inMemoryTenderStore, feedStatus);
+if (feedRestored) {
+  console.log(`[tender-feed] restored ${feedStatus.openCount} tenders from the last good sync at ${feedStatus.lastSyncedAt}`);
+}
+// Keep each list that a sync actually produced, so the next process can show it.
+const refreshFeed = async () => {
+  await refreshOcdsFeed(inMemoryTenderStore, feedStatus, { days: 60 });
+  await saveFeedSnapshot(feedSnapshot, feedStatus, inMemoryTenderStore);
+};
 registerTenderFeedRoutes(app, { foundation, store: inMemoryTenderStore, status: feedStatus, refresh: refreshFeed });
 
 // Morning shortlist email. Off unless a live provider is configured AND
