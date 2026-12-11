@@ -131,10 +131,30 @@ export interface DeletionLedgerEntry {
   erasedAt: Date;
 }
 
+/** One operator removal of an account, kept after the account row is gone so
+ *  the record still names who was removed, when and by whom. */
+export interface AccountRemoval {
+  id: string;
+  userId: string;
+  tenantId: string;
+  email: string;
+  companyName: string;
+  removedAt: Date;
+  removedByUserId: string;
+  removedByEmail: string;
+}
+
 export interface FoundationRepos {
   pilot?: import('../betaPilot').PilotStore;
   /** Fail-closed where the driver cannot guarantee atomic whole-account erasure. */
   accountDeletion?: { erase(tenantId: string): Promise<void> };
+  /** Operator removal of a single account: records who was removed, then
+   *  deletes the account, in one transaction. Absent where a driver cannot do
+   *  both atomically, so the panel never offers a removal it cannot record. */
+  accountRemoval?: {
+    remove(target: { userId: string; tenantId: string; email: string; companyName: string }, actor: { userId: string; email: string }, now: Date): Promise<AccountRemoval>;
+    list(limit: number): Promise<AccountRemoval[]>;
+  };
   /** Completed-erasure record for restore reconciliation. Present only on
    *  deletion-capable drivers. Minimal metadata: tenant IDs and times, never
    *  customer content. A database restore to a pre-deletion point loses these

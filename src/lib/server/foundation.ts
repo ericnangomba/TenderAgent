@@ -16,6 +16,7 @@ import { evaluateReadiness, seedRequirementsForTender, type BidApplication, type
 import { randomBytes, createHash } from 'node:crypto';
 import { AccountDeletionError, TenantWorkCoordinator } from './accountLifecycle';
 import { verifyPassword } from './passwords';
+import { removalBlockReason } from './accountRemoval';
 
 export interface Foundation {
   config: FoundationConfig;
@@ -345,6 +346,61 @@ export function createFoundation(options: FoundationOptions = {}): Foundation {
       res.json({ success: true, campaign: await repos.pilot.campaign(), accounts: await repos.pilot.accounts(query), changes: await repos.pilot.changes(), legacyConfigured: Boolean(config.betaCampaign && !config.betaCampaign.managed) });
     } catch { res.status(503).json({ success: false, error: 'pilot_status_unavailable' }); }
   });
+  // Operator account removal. The Madimo portal gained the same control on
+  // 10 Dec 2026; this is the TenderAgent equivalent. Every rule is enforced
+  // here, not in the panel: a crafted request from a non-admin is refused, an
+  // operator cannot remove themselves, the last administrator cannot be
+  // removed, and the confirm step must name the account by its email.
+  adminRouter.get('/accounts/removed', requireAdmin, async (_req: Request, res: Response) => {
+    if (!repos.accountRemoval) { res.status(409).json({ success: false, error: 'account_removal_unavailable' }); return; }
+    try {
+      res.json({ success: true, removed: await repos.accountRemoval.list(20) });
+    } catch { res.status(503).json({ success: false, error: 'removed_list_unavailable' }); }
+  });
+
+  adminRouter.post('/accounts/remove', requireAdmin, pilotWriteLimit, async (req: Request, res: Response) => {
+    if (!repos.accountRemoval) { res.status(409).json({ success: false, error: 'account_removal_unavailable' }); return; }
+    const { userId, tenantId, confirmation } = req.body || {};
+    if (typeof userId !== 'string' || typeof tenantId !== 'string') {
+      res.status(400).json({ success: false, error: 'account_required' }); return;
+    }
+    const target = await repos.users.getById(userId).catch(() => null);
+    const tenant = await repos.tenants.getById(tenantId).catch(() => null);
+    if (!target || !tenant || target.tenantId !== tenantId) {
+      res.status(404).json({ success: false, error: 'account_not_found' }); return;
+    }
+    // The confirm step names the account: a mismatched address removes nothing.
+    if (typeof confirmation !== 'string' || confirmation.trim().toLowerCase() !== target.email.toLowerCase()) {
+      res.status(400).json({ success: false, error: 'confirmation_must_name_the_account', account: { email: target.email, companyName: tenant.companyName } });
+      return;
+    }
+    const targetIsAdmin = config.adminUserIds.includes(target.id);
+    const otherExistingAdminCount = targetIsAdmin
+      ? (await Promise.all(config.adminUserIds.filter(id => id !== target.id).map(id => repos.users.getById(id).catch(() => null)))).filter(Boolean).length
+      : 0;
+    const blocked = removalBlockReason({
+      targetUserId: target.id,
+      actorUserId: req.auth!.userId,
+      targetIsAdmin,
+      otherExistingAdminCount,
+    });
+    if (blocked) { res.status(400).json({ success: false, error: blocked }); return; }
+    const actor = await repos.users.getById(req.auth!.userId).catch(() => null);
+    try {
+      const removed = await repos.accountRemoval.remove(
+        { userId: target.id, tenantId: target.tenantId, email: target.email, companyName: tenant.companyName },
+        { userId: req.auth!.userId, email: actor?.email || '' },
+        new Date(),
+      );
+      res.json({ success: true, removed });
+    } catch (err: any) {
+      const code = err?.message === 'account_not_found' ? 'account_not_found'
+        : err?.message === 'billing_resolution_required' ? 'billing_resolution_required'
+        : 'account_removal_unconfirmed';
+      res.status(code === 'account_not_found' ? 404 : code === 'billing_resolution_required' ? 409 : 503).json({ success: false, error: code });
+    }
+  });
+
   adminRouter.post('/beta/start', requireAdmin, pilotWriteLimit, async (req: Request, res: Response) => {
     if (!repos.pilot || (config.betaCampaign && !config.betaCampaign.managed)) { res.status(409).json({ success: false, error: 'pilot_setup_unavailable' }); return; }
     if (req.body?.confirmation !== 'START SHARED SEVEN DAY BETA') { res.status(400).json({ success: false, error: 'confirmation_required' }); return; }
