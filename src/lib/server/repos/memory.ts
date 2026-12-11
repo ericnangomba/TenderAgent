@@ -1,6 +1,6 @@
 /** In-memory repositories: default driver for development and the whole test suite. */
 import type {
-  FoundationRepos, Tenant, User, Session, Entitlement, BillingEventRecord, UsageCounter, TenantProfile, DeletionLedgerEntry, MfaRecord } from './types';
+  FoundationRepos, Tenant, User, Session, Entitlement, BillingEventRecord, UsageCounter, TenantProfile, DeletionLedgerEntry, MfaRecord, AccountRemoval } from './types';
 import { AccountDeletionError, hasExternalBilling } from '../accountLifecycle';
 import { pilotOpen, pilotEntitlement, matchingPilotEntitlement, type PilotCampaign, type PilotInvite, type PilotChange } from '../betaPilot';
 import type { BidApplication } from '../readiness';
@@ -21,12 +21,32 @@ export function createMemoryRepos(): FoundationRepos {
   const pilotInvites = new Map<string, PilotInvite>();
   const applications = new Map<string, BidApplication>();
   const deletionLedger = new Map<string, DeletionLedgerEntry>();
+  const accountRemovals: AccountRemoval[] = [];
 
   const clone = <T>(v: T): T => structuredClone(v);
 
   const repos: FoundationRepos = {
     deletionLedger: {
       async list() { return [...deletionLedger.values()].map((e) => ({ ...e })); },
+    },
+    accountRemoval: {
+      async remove(target, actor, now) {
+        if (!tenants.has(target.tenantId)) throw new Error('account_not_found');
+        // Same erasure the self-serve path uses, then the record. Synchronous,
+        // so no partially removed account can interleave with another request.
+        await repos.accountDeletion!.erase(target.tenantId);
+        const removal: AccountRemoval = {
+          id: `removal-${accountRemovals.length + 1}-${now.getTime()}`,
+          userId: target.userId, tenantId: target.tenantId, email: target.email,
+          companyName: target.companyName, removedAt: now,
+          removedByUserId: actor.userId, removedByEmail: actor.email,
+        };
+        accountRemovals.push(removal);
+        return { ...removal };
+      },
+      async list(limit) {
+        return accountRemovals.slice(-Math.max(1, Math.min(100, limit))).reverse().map(r => ({ ...r }));
+      },
     },
     accountDeletion: {
       async erase(tenantId) {
