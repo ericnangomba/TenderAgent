@@ -121,6 +121,19 @@ export async function ensurePostgresSchema(pool: PoolLike): Promise<void> {
   // Enquiry reference captured at sign-up from a tracked link. Reporting only:
   // nothing reads it for entitlement or usage.
   await pool.query(`ALTER TABLE foundation_users ADD COLUMN IF NOT EXISTS signup_ref text`);
+  // Operator removal record. No foreign key to the account on purpose: the row
+  // has to outlive the account it names, so the history still says who was
+  // removed after their rows are gone.
+  await pool.query(`CREATE TABLE IF NOT EXISTS foundation_account_removals (
+  id text PRIMARY KEY,
+  user_id text NOT NULL,
+  tenant_id text NOT NULL,
+  email text NOT NULL,
+  company_name text NOT NULL DEFAULT '',
+  removed_at timestamptz NOT NULL,
+  removed_by_user_id text NOT NULL,
+  removed_by_email text NOT NULL
+)`);
 }
 
 /** Connect a real Postgres and apply the schema before serving.
