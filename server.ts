@@ -31,7 +31,19 @@ const foundationConfig = loadConfig();
 // Fail closed before opening any store connection (e.g. STORE=postgres
 // without DATABASE_URL must never attempt a localhost connection).
 assertSafeConfig(foundationConfig);
+// Outbound email, created before the foundation so the sign-in email-code
+// option knows whether anything is actually delivered. A config problem (for
+// example EMAIL_PROVIDER=resend without a key) falls back to the log sender,
+// which sends nothing; the email option then reports itself unavailable rather
+// than promising a code that never arrives.
+let emailSender: EmailSender = new LogEmailSender();
+try {
+  emailSender = createEmailSender({ provider: process.env.EMAIL_PROVIDER, apiKey: process.env.RESEND_API_KEY, from: process.env.EMAIL_FROM });
+} catch (err: any) {
+  console.error(`[email] ${err.message} Using the log sender (nothing is sent).`);
+}
 const foundation = createFoundation({ config: foundationConfig, repos: await createStoreRepos(foundationConfig),
+  emailSender,
   eraseEphemeral: (tenantId) => eraseTenantEphemeral(tenantId, {
     tenders: inMemoryTenderStore, datasets: inMemoryDatasets, jobs: inMemoryJobs, timers: simulatedJobTimers,
   }),
@@ -420,12 +432,7 @@ registerTenderFeedRoutes(app, { foundation, store: inMemoryTenderStore, status: 
 // MORNING_EMAIL_ENABLED=true. MORNING_EMAIL_ALLOWLIST (comma list) limits who
 // can receive mail, for test sends. Any config problem falls back to the log
 // sender, which sends nothing.
-let morningSender: EmailSender = new LogEmailSender();
-try {
-  morningSender = createEmailSender({ provider: process.env.EMAIL_PROVIDER, apiKey: process.env.RESEND_API_KEY, from: process.env.EMAIL_FROM });
-} catch (err: any) {
-  console.error(`[morning-email] ${err.message} Using the log sender (nothing is sent).`);
-}
+const morningSender: EmailSender = emailSender;
 const morningDeps = {
   foundation, store: inMemoryTenderStore, status: feedStatus, sender: morningSender,
   appUrl: (foundation.config.publicOrigin || '').replace(/\/$/, ''),
