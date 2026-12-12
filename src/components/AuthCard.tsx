@@ -29,6 +29,12 @@ export const AuthCard: React.FC<Props> = ({ onAuthChange, initialMode = 'login' 
   // Second-factor step after a password-correct admin login.
   const [mfaStep, setMfaStep] = useState(false);
   const [mfaCode, setMfaCode] = useState('');
+  // Emailed fallback: the masked mailbox the server would use, whether that
+  // option is deliverable here, and the note shown after a code is sent.
+  const [emailHint, setEmailHint] = useState<string | null>(null);
+  const [emailCodeAvailable, setEmailCodeAvailable] = useState(false);
+  const [emailNote, setEmailNote] = useState<string | null>(null);
+  const [emailBusy, setEmailBusy] = useState(false);
 
   const input = 'w-full px-4 py-2.5 rounded-lg border border-stone-300 bg-white text-sm text-stone-900 outline-none transition-colors focus:border-emerald-700 placeholder:text-stone-400';
   const label = 'block text-xs font-semibold uppercase tracking-wider mb-1.5 text-stone-500';
@@ -65,6 +71,9 @@ export const AuthCard: React.FC<Props> = ({ onAuthChange, initialMode = 'login' 
         // Password accepted; the server issued a pending session. Ask for the
         // authenticator (or recovery) code before anything unlocks.
         setMfaStep(true);
+        setEmailHint(typeof data.emailHint === 'string' ? data.emailHint : null);
+        setEmailCodeAvailable(data.emailCodeAvailable === true);
+        setEmailNote(null);
         setError(null);
         return;
       }
@@ -105,16 +114,59 @@ export const AuthCard: React.FC<Props> = ({ onAuthChange, initialMode = 'login' 
     }
   };
 
+  const requestEmailCode = async () => {
+    setEmailBusy(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/auth/mfa/email/send', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
+        setEmailNote(`Code sent to ${data.email}. It expires in ${data.expiresInMinutes} minutes and works once.`);
+        if (typeof data.email === 'string') setEmailHint(data.email);
+        return;
+      }
+      setError(
+        data.error === 'too_many_attempts' ? 'Please wait a minute before requesting another code.'
+        : data.error === 'mfa_pending_expired' ? 'The sign-in window expired. Sign in again.'
+        : data.error === 'mfa_email_unavailable' ? 'Email codes are not available for this account. Use your authenticator app or a recovery code.'
+        : data.error === 'mfa_email_failed' ? 'The email could not be sent. Try again, or use your authenticator app.'
+        : data.error || 'Could not send the email code.',
+      );
+      if (data.error === 'mfa_pending_expired') { setMfaStep(false); setMfaCode(''); }
+    } catch {
+      setError('Could not reach the server.');
+    } finally {
+      setEmailBusy(false);
+    }
+  };
+
   return (
     <div className="bg-white border border-stone-200 rounded-2xl shadow-[0_18px_50px_-24px_rgba(20,32,28,0.35)] p-6 sm:p-8">
       {mfaStep ? (
         <form onSubmit={submitMfa} className="space-y-4">
           <div>
             <h3 className="text-sm font-bold text-stone-900 mb-1">Two-factor check</h3>
-            <p className="text-xs text-stone-500 mb-3">Enter the 6-digit code from your authenticator app, or one of your recovery codes.</p>
-            <label className={label}>Authenticator or recovery code</label>
+            <p className="text-xs text-stone-500 mb-3">Enter the 6-digit code from your authenticator app, the 6-digit code we emailed you, or one of your recovery codes.</p>
+            <label className={label}>Authenticator, emailed or recovery code</label>
             <input className={input} required autoFocus inputMode="numeric" autoComplete="one-time-code" value={mfaCode} onChange={(e) => setMfaCode(e.target.value)} placeholder="123456 or xxxxx-xxxxx" />
           </div>
+          {emailCodeAvailable && (
+            <div className="rounded-lg border border-stone-200 bg-stone-50 p-3">
+              <p className="text-xs text-stone-600 mb-2">
+                No phone with the app? {emailHint ? `We can email a code to ${emailHint}.` : 'We can email a code to the address on this account.'}
+              </p>
+              <button
+                type="button"
+                onClick={requestEmailCode}
+                disabled={emailBusy}
+                className="w-full flex items-center justify-center gap-2 py-2 rounded-lg text-xs font-bold border border-stone-300 bg-white text-stone-800 hover:bg-stone-100 transition-colors disabled:opacity-60"
+              >
+                {emailBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                Email me a code
+              </button>
+              {emailNote && <p className="text-xs text-emerald-800 mt-2">{emailNote}</p>}
+            </div>
+          )}
           {error && (
             <div className="flex items-start gap-2 text-xs rounded-lg p-3 bg-red-50 text-red-700">
               <AlertCircle className="w-3.5 h-3.5 mt-0.5 shrink-0" />

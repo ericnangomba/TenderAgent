@@ -17,6 +17,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { AccountDeletionError, TenantWorkCoordinator } from './accountLifecycle';
 import { verifyPassword } from './passwords';
 import { removalBlockReason } from './accountRemoval';
+import type { EmailSender } from './email/sender';
 
 export interface Foundation {
   config: FoundationConfig;
@@ -122,6 +123,9 @@ export interface FoundationOptions {
   /** Test injection only; production uses the fixed two-minute lease bound. */
   requestLeaseMs?: number;
   eraseEphemeral?: (tenantId: string) => void;
+  /** Outbound email, used for the emailed second-factor code. When it is absent
+   *  or does not deliver, the email option reports itself unavailable. */
+  emailSender?: EmailSender;
 }
 
 export function createFoundation(options: FoundationOptions = {}): Foundation {
@@ -171,7 +175,7 @@ export function createFoundation(options: FoundationOptions = {}): Foundation {
       if (!res.headersSent && !res.destroyed) res.status(err.status).json({ success: false, error: err.code });
     });
   };
-  const authRouter = createAuthRouter(repos, config);
+  const authRouter = createAuthRouter(repos, config, { emailSender: options.emailSender });
   const webhookRouter = createWebhookRouter(providers, repos);
 
   const originCheckMiddleware = (req: Request, res: Response, next: NextFunction) => {

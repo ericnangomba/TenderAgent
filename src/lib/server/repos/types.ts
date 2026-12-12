@@ -83,6 +83,31 @@ export interface MfaRecord {
   updatedAt: Date;
 }
 
+/** One outstanding emailed second-factor code. Only the digest is stored;
+ *  the plaintext code exists in the email and nowhere else. */
+export interface MfaEmailCode {
+  userId: string;
+  tenantId: string;
+  email: string;
+  codeHash: string;
+  /** Wrong attempts against this code; reaching the cap destroys it. */
+  attempts: number;
+  issuedAt: Date;
+  expiresAt: Date;
+}
+
+export interface MfaEmailCodeStore {
+  /** Replace any outstanding code for this user: issuing invalidates the previous one. */
+  put(rec: MfaEmailCode): Promise<void>;
+  get(userId: string): Promise<MfaEmailCode | null>;
+  /** Atomic single use: removes the row only when the digest matches and the
+   *  code has not expired. Two concurrent uses cannot both win. */
+  consumeIfMatches(userId: string, codeHash: string, now: Date): Promise<boolean>;
+  /** Increment the wrong-attempt counter and return the new count. */
+  recordFailure(userId: string): Promise<number>;
+  delete(userId: string): Promise<void>;
+}
+
 export interface Entitlement {
   tenantId: string;
   planId: string | null;
@@ -177,6 +202,9 @@ export interface FoundationRepos {
     getByEmail(email: string): Promise<User | null>;
     getById(id: string): Promise<User | null>;
   };
+  /** Emailed second-factor codes. Absent on a driver that cannot store them,
+   *  in which case the email option is not offered and never claimed to work. */
+  mfaEmail?: MfaEmailCodeStore;
   mfa: {
     get(userId: string): Promise<MfaRecord | null>;
     put(m: MfaRecord): Promise<void>;

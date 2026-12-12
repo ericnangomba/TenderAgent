@@ -30,6 +30,7 @@ async function seed() {
   await q('INSERT INTO foundation_usage_counters (tenant_id, period_key, analyses, serpapi_lookups) VALUES ($1,$2,$3,$4)', [TENANT, 'beta_pilot_v1', 2, 0]);
   await q('INSERT INTO foundation_profiles (tenant_id, profile, updated_at) VALUES ($1,$2,$3)', [TENANT, JSON.stringify({ companyName: 'Removable Co' }), NOW]);
   await q('INSERT INTO foundation_beta_invites (user_id, tenant_id, campaign_id, code_hash, issued_by, issued_at) VALUES ($1,$2,$3,$4,$5,$6)', [USER, TENANT, 'pilot-1', 'codehash', ACTOR, NOW]);
+  await q('INSERT INTO foundation_mfa_email_codes (user_id, tenant_id, email, code_hash, attempts, issued_at, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7)', [USER, TENANT, 'gone@example.com', 'digest', 0, NOW, NOW]);
   // A second tenant that must be untouched.
   await q('INSERT INTO foundation_tenants (id, company_name, created_at) VALUES ($1,$2,$3)', ['keep-tenant', 'Keep Co', NOW]);
   await q('INSERT INTO foundation_users (id, tenant_id, email, password_hash, created_at) VALUES ($1,$2,$3,$4,$5)', ['keep-user', 'keep-tenant', 'keep@example.com', 'hash', NOW]);
@@ -62,7 +63,7 @@ test('a real removal deletes every owned row including the entitlement, and reco
     assert.equal(removed.companyName, 'Removable Co');
     assert.equal(removed.removedByEmail, 'operator@example.com');
 
-    for (const table of ['foundation_users', 'foundation_sessions', 'foundation_entitlements', 'foundation_usage_counters', 'foundation_profiles', 'foundation_beta_invites']) {
+    for (const table of ['foundation_users', 'foundation_sessions', 'foundation_entitlements', 'foundation_usage_counters', 'foundation_profiles', 'foundation_beta_invites', 'foundation_mfa_email_codes']) {
       const r = await pool.query(`SELECT count(*)::int AS n FROM ${table} WHERE tenant_id=$1`, [TENANT]);
       assert.equal(r.rows[0].n, 0, `${table} still holds rows for the removed tenant`);
     }
@@ -75,7 +76,8 @@ test('a real removal deletes every owned row including the entitlement, and reco
             + (SELECT count(*) FROM foundation_entitlements WHERE tenant_id=$1)
             + (SELECT count(*) FROM foundation_usage_counters WHERE tenant_id=$1)
             + (SELECT count(*) FROM foundation_profiles WHERE tenant_id=$1)
-            + (SELECT count(*) FROM foundation_beta_invites WHERE tenant_id=$1) AS n`, [TENANT]);
+            + (SELECT count(*) FROM foundation_beta_invites WHERE tenant_id=$1)
+            + (SELECT count(*) FROM foundation_mfa_email_codes WHERE tenant_id=$1) AS n`, [TENANT]);
     assert.equal(leftovers.rows[0].n, 0);
 
     // The record survives the account, and names it.

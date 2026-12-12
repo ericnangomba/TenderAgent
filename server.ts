@@ -31,7 +31,25 @@ const foundationConfig = loadConfig();
 // Fail closed before opening any store connection (e.g. STORE=postgres
 // without DATABASE_URL must never attempt a localhost connection).
 assertSafeConfig(foundationConfig);
+// Outbound email, created before the foundation so the sign-in email-code
+// option knows whether anything is actually delivered. A config problem (for
+// example EMAIL_PROVIDER=resend without a key) falls back to the log sender,
+// which sends nothing; the email option then reports itself unavailable rather
+// than promising a code that never arrives.
+// Email: reuse the Resend settings the morning digest already sends with. A
+// key alone is enough - the provider and a from address are derived here, so
+// switching on sign-in codes needs no extra variables in the deployment.
+const resendKey = process.env.RESEND_API_KEY;
+const emailProvider = process.env.EMAIL_PROVIDER || (resendKey ? 'resend' : undefined);
+const emailFrom = process.env.EMAIL_FROM || (resendKey ? 'TenderAgent <no-reply@jertinetech.co.za>' : undefined);
+let emailSender: EmailSender = new LogEmailSender();
+try {
+  emailSender = createEmailSender({ provider: emailProvider, apiKey: resendKey, from: emailFrom });
+} catch (err: any) {
+  console.error(`[email] ${err.message} Using the log sender (nothing is sent).`);
+}
 const foundation = createFoundation({ config: foundationConfig, repos: await createStoreRepos(foundationConfig),
+  emailSender,
   eraseEphemeral: (tenantId) => eraseTenantEphemeral(tenantId, {
     tenders: inMemoryTenderStore, datasets: inMemoryDatasets, jobs: inMemoryJobs, timers: simulatedJobTimers,
   }),
@@ -420,12 +438,7 @@ registerTenderFeedRoutes(app, { foundation, store: inMemoryTenderStore, status: 
 // MORNING_EMAIL_ENABLED=true. MORNING_EMAIL_ALLOWLIST (comma list) limits who
 // can receive mail, for test sends. Any config problem falls back to the log
 // sender, which sends nothing.
-let morningSender: EmailSender = new LogEmailSender();
-try {
-  morningSender = createEmailSender({ provider: process.env.EMAIL_PROVIDER, apiKey: process.env.RESEND_API_KEY, from: process.env.EMAIL_FROM });
-} catch (err: any) {
-  console.error(`[morning-email] ${err.message} Using the log sender (nothing is sent).`);
-}
+const morningSender: EmailSender = emailSender;
 const morningDeps = {
   foundation, store: inMemoryTenderStore, status: feedStatus, sender: morningSender,
   appUrl: (foundation.config.publicOrigin || '').replace(/\/$/, ''),

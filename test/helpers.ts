@@ -8,7 +8,7 @@ import { createMemoryRepos } from '../src/lib/server/repos/memory';
 import { MockBillingProvider } from '../src/lib/server/billing';
 import { registerTenderFeedRoutes } from '../src/lib/server/tenderFeed';
 import { registerMorningEmailRoutes, stripClientMorningEmail } from '../src/lib/server/morningEmail';
-import { LogEmailSender } from '../src/lib/server/email/sender';
+import { LogEmailSender, type EmailSender } from '../src/lib/server/email/sender';
 import { SAMPLE_TENDERS } from './fixtures/sampleTenders';
 import { encryptProfileFields, decryptProfileFields, profileForClient, prepareProfileSave } from '../src/lib/server/fieldCrypto';
 
@@ -28,10 +28,10 @@ export interface TestApp {
   morningDeps: any;
 }
 
-export async function startTestApp(configOverrides: Partial<FoundationConfig> = {}, eraseEphemeral?: (tenantId: string) => void, requestLeaseMs?: number, fetchImpl?: typeof fetch, providers?: import('../src/lib/server/billing').BillingProvider[]): Promise<TestApp> {
+export async function startTestApp(configOverrides: Partial<FoundationConfig> = {}, eraseEphemeral?: (tenantId: string) => void, requestLeaseMs?: number, fetchImpl?: typeof fetch, providers?: import('../src/lib/server/billing').BillingProvider[], emailSender?: EmailSender): Promise<TestApp> {
   const config = testConfig(configOverrides);
   const repos = createMemoryRepos();
-  const foundation = createFoundation({ config, repos, providers: providers ?? [new MockBillingProvider(TEST_SECRET)], eraseEphemeral, requestLeaseMs, fetchImpl });
+  const foundation = createFoundation({ config, repos, providers: providers ?? [new MockBillingProvider(TEST_SECRET)], eraseEphemeral, requestLeaseMs, fetchImpl, emailSender });
 
   const app = express();
   // Same mount order as server.ts: reconciliation gate first, health exempt.
