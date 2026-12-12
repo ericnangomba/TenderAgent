@@ -8,6 +8,8 @@ import type { Request, Response, NextFunction } from 'express';
 import type { FoundationRepos, Session, Tenant, User } from './repos/types';
 import { hashPassword, verifyPassword } from './passwords';
 import type { FoundationConfig } from './config';
+import type { EmailSender } from './email/sender';
+import { EMAIL_CODE_TTL_MINUTES, emailCodeMessage, issueEmailCode, maskEmail, verifyEmailCode } from './mfaEmail';
 
 export const SESSION_COOKIE = 'ta_session';
 
@@ -146,6 +148,10 @@ function createRateLimiter(maxAttempts: number, windowMs: number) {
     hit(key: string): void {
       bucketFor(key).count += 1;
     },
+    /** Clear a bucket, e.g. after a fresh second-factor code was delivered. */
+    reset(key: string): void {
+      buckets.delete(key);
+    },
   };
 }
 
@@ -153,8 +159,17 @@ function isSecureRequest(req: Request, config: FoundationConfig): boolean {
   return config.cookieSecure || req.secure || req.headers['x-forwarded-proto'] === 'https';
 }
 
-export function createAuthRouter(repos: FoundationRepos, config: FoundationConfig): Router {
+export interface AuthRouterOptions {
+  /** Outbound email. The email second-factor option is offered only when this
+   *  sender actually delivers; the log sender would strand the person it is
+   *  meant to rescue, so it does not count. */
+  emailSender?: EmailSender;
+}
+
+export function createAuthRouter(repos: FoundationRepos, config: FoundationConfig, options: AuthRouterOptions = {}): Router {
   const router = Router();
+  const emailSender = options.emailSender;
+  const emailCodeAvailable = () => Boolean(repos.mfaEmail && emailSender?.deliverable);
   const ipLimiter = createRateLimiter(config.authRateLimit.maxAttempts, config.authRateLimit.windowMs);
   // Per-account credential-stuffing throttle: an attacker rotating IPs (the
   // IP limiter's only key) still hits this one. Counts FAILURES only, so the
@@ -238,17 +253,28 @@ export function createAuthRouter(repos: FoundationRepos, config: FoundationConfi
       }
       const isAdmin = config.adminUserIds.includes(user.id);
       const mfa = isAdmin ? await repos.mfa.get(user.id) : null;
-      if (isAdmin && mfa?.enabled) {
+      // ADMIN_MFA_ENFORCED=false is the operator recovery path its config
+      // comment promises: an enrolled admin signs in with the password alone,
+      // and the admin routes stop demanding a verified second factor. Enforced
+      // (the default) keeps the pending-session step below.
+      if (isAdmin && mfa?.enabled && config.adminMfaEnforced) {
         // Enrolled admin: password alone gets a pending session that unlocks
         // nothing until the second factor verifies (10-minute window).
         const pending = await createSession(repos, config, user, { pendingMfa: true, ttlMs: 10 * 60 * 1000 });
         setSessionCookie(res, pending.token, 10 * 60 * 1000, isSecureRequest(req, config));
-        res.json({ success: true, mfaRequired: true });
+        res.json({
+          success: true,
+          mfaRequired: true,
+          // Which mailbox a fallback code would go to, and whether that option
+          // can be delivered here. Never the full address.
+          emailHint: maskEmail(user.email),
+          emailCodeAvailable: emailCodeAvailable(),
+        });
         return;
       }
       const { token } = await createSession(repos, config, user);
       setSessionCookie(res, token, config.sessionTtlHours * 60 * 60 * 1000, isSecureRequest(req, config));
-      res.json({ success: true, tenantId: user.tenantId, email: user.email, userId: user.id, isAdmin, mfaSetupRequired: isAdmin && !mfa?.enabled });
+      res.json({ success: true, tenantId: user.tenantId, email: user.email, userId: user.id, isAdmin, mfaSetupRequired: isAdmin && config.adminMfaEnforced && !mfa?.enabled });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
     }
@@ -297,7 +323,13 @@ export function createAuthRouter(repos: FoundationRepos, config: FoundationConfi
       }
       const { verifySecondFactor } = await import('./mfa');
       const result = await verifySecondFactor(repos, config.profileFieldKey, session.userId, code);
-      if (!result.ok) {
+      // Third option: the 6-digit code emailed to the registered address.
+      // Tried only after the authenticator and the recovery codes, so a TOTP
+      // code is never reinterpreted as an email code. Single use: the attempt
+      // that accepts it destroys it.
+      const emailed = result.ok ? { ok: false } : await verifyEmailCode(repos, session.userId, code.trim());
+      const via: 'totp' | 'recovery' | 'email' | null = result.ok ? (result.via ?? null) : emailed.ok ? 'email' : null;
+      if (!via) {
         mfaLimiter.hit(key);
         res.status(401).json({ success: false, error: 'invalid_code' });
         return;
@@ -310,9 +342,55 @@ export function createAuthRouter(repos: FoundationRepos, config: FoundationConfi
       if (!user) { res.status(401).json({ success: false, error: 'not_authenticated' }); return; }
       const full = await createSession(repos, config, user, { mfaVerified: true });
       setSessionCookie(res, full.token, config.sessionTtlHours * 60 * 60 * 1000, isSecureRequest(req, config));
-      res.json({ success: true, via: result.via, recoveryCodesLeft: result.recoveryCodesLeft, userId: session.userId, tenantId: session.tenantId, email: user?.email, isAdmin: config.adminUserIds.includes(session.userId) });
+      res.json({ success: true, via, recoveryCodesLeft: result.recoveryCodesLeft, userId: session.userId, tenantId: session.tenantId, email: user?.email, isAdmin: config.adminUserIds.includes(session.userId) });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // Email fallback for the second factor: a 6-digit single-use code to the
+  // account's own registered address. Offered only when a live sender is
+  // configured; otherwise the route refuses rather than pretending to send.
+  const emailCodePerUser = createRateLimiter(1, 60_000);          // one code a minute per account
+  const emailCodePerAccount = createRateLimiter(5, 60 * 60_000);   // five an hour per address
+  router.post('/auth/mfa/email/send', async (req: Request, res: Response) => {
+    try {
+      const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+      const session = token ? await repos.sessions.getByTokenHash(hashToken(token)) : null;
+      if (!session || !session.pendingMfa) { res.status(401).json({ success: false, error: 'mfa_not_pending' }); return; }
+      if (session.expiresAt.getTime() <= Date.now()) {
+        await repos.sessions.delete(session.id);
+        res.status(401).json({ success: false, error: 'mfa_pending_expired' });
+        return;
+      }
+      if (!emailCodeAvailable()) { res.status(409).json({ success: false, error: 'mfa_email_unavailable' }); return; }
+      const user = await repos.users.getById(session.userId);
+      if (!user) { res.status(401).json({ success: false, error: 'not_authenticated' }); return; }
+      if (!emailCodePerUser.allow(`mfa-email-user:${user.id}`)
+        || !emailCodePerAccount.allow(`mfa-email-account:${user.email.toLowerCase()}`)) {
+        res.status(429).json({ success: false, error: 'too_many_attempts' });
+        return;
+      }
+      const { code, expiresAt } = await issueEmailCode(repos, { userId: user.id, tenantId: user.tenantId, email: user.email });
+      const sent = await emailSender!.send(emailCodeMessage(user.email, code, EMAIL_CODE_TTL_MINUTES));
+      if (!sent.ok) {
+        // Nothing was delivered: drop the code so no unused secret lingers.
+        await repos.mfaEmail!.delete(user.id);
+        res.status(502).json({ success: false, error: 'mfa_email_failed' });
+        return;
+      }
+      // A freshly delivered code deserves a fresh attempt budget; earlier typos
+      // in the same window would otherwise lock the person out again.
+      mfaLimiter.reset(`mfa:${user.id}`);
+      res.json({
+        success: true,
+        sent: true,
+        email: maskEmail(user.email),
+        expiresInMinutes: EMAIL_CODE_TTL_MINUTES,
+        expiresAt: expiresAt.toISOString(),
+      });
+    } catch {
+      res.status(500).json({ success: false, error: 'mfa_email_failed' });
     }
   });
 
