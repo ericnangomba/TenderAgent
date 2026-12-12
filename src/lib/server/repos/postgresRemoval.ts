@@ -76,6 +76,7 @@ export function createPostgresAccountRemoval(pool: Pool): AccountRemovalStore {
         const owned = [
           'DELETE FROM foundation_sessions WHERE tenant_id=$1',
           'DELETE FROM foundation_mfa WHERE tenant_id=$1',
+          'DELETE FROM foundation_mfa_email_codes WHERE tenant_id=$1',
           'DELETE FROM foundation_profiles WHERE tenant_id=$1',
           'DELETE FROM foundation_usage_counters WHERE tenant_id=$1',
           'DELETE FROM foundation_billing_events WHERE tenant_id=$1',
