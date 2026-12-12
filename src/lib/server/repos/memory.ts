@@ -1,6 +1,6 @@
 /** In-memory repositories: default driver for development and the whole test suite. */
 import type {
-  FoundationRepos, Tenant, User, Session, Entitlement, BillingEventRecord, UsageCounter, TenantProfile, DeletionLedgerEntry, MfaRecord, AccountRemoval } from './types';
+  FoundationRepos, Tenant, User, Session, Entitlement, BillingEventRecord, UsageCounter, TenantProfile, DeletionLedgerEntry, MfaRecord, AccountRemoval, MfaEmailCode } from './types';
 import { AccountDeletionError, hasExternalBilling } from '../accountLifecycle';
 import { pilotOpen, pilotEntitlement, matchingPilotEntitlement, type PilotCampaign, type PilotInvite, type PilotChange } from '../betaPilot';
 import type { BidApplication } from '../readiness';
@@ -12,6 +12,7 @@ export function createMemoryRepos(): FoundationRepos {
   const usersByEmail = new Map<string, User>();
   const sessionsById = new Map<string, Session>();
   const mfaByUserId = new Map<string, MfaRecord>();
+  const mfaEmailCodes = new Map<string, MfaEmailCode>();
   const sessionsByToken = new Map<string, Session>();
   const entitlements = new Map<string, Entitlement>();
   const billingEventIds = new Map<string, BillingEventRecord>();
@@ -142,6 +143,24 @@ export function createMemoryRepos(): FoundationRepos {
       },
       async getByEmail(email) { const u = usersByEmail.get(email.toLowerCase()); return u ? clone(u) : null; },
       async getById(id) { const u = usersById.get(id); return u ? clone(u) : null; },
+    },
+    mfaEmail: {
+      async put(rec) { mfaEmailCodes.set(rec.userId, clone(rec)); },
+      async get(userId) { const r = mfaEmailCodes.get(userId); return r ? clone(r) : null; },
+      // Single-threaded event loop: check-and-delete in one synchronous turn is atomic.
+      async consumeIfMatches(userId, codeHash, now) {
+        const r = mfaEmailCodes.get(userId);
+        if (!r || r.codeHash !== codeHash || r.expiresAt.getTime() <= now.getTime()) return false;
+        mfaEmailCodes.delete(userId);
+        return true;
+      },
+      async recordFailure(userId) {
+        const r = mfaEmailCodes.get(userId);
+        if (!r) return 0;
+        r.attempts += 1;
+        return r.attempts;
+      },
+      async delete(userId) { mfaEmailCodes.delete(userId); },
     },
     mfa: {
       async get(userId) { const m = mfaByUserId.get(userId); return m ? clone(m) : null; },
