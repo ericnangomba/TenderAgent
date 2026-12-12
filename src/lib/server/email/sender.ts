@@ -28,6 +28,10 @@ export interface SendResult {
 }
 
 export interface EmailSender {
+  /** True only for a sender that actually delivers. The log sender records
+   *  messages in memory and logs recipient and subject; nothing leaves the
+   *  server, so any feature that depends on delivery must check this first. */
+  readonly deliverable?: boolean;
   send(message: OutboundEmail): Promise<SendResult>;
 }
 
@@ -38,6 +42,7 @@ export interface EmailSender {
  * default (provider unset or 'log'), and by tests, which read `outbox`.
  */
 export class LogEmailSender implements EmailSender {
+  readonly deliverable = false;
   readonly outbox: OutboundEmail[] = [];
 
   async send(message: OutboundEmail): Promise<SendResult> {
@@ -58,6 +63,7 @@ export interface EmailSenderConfig {
 
 /** Resend over HTTPS. The key is read from server env and never logged. */
 export class ResendEmailSender implements EmailSender {
+  readonly deliverable = true;
   constructor(private apiKey: string, private from: string, private fetchImpl: typeof fetch = fetch) {}
 
   async send(message: OutboundEmail): Promise<SendResult> {
