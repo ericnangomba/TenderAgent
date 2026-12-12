@@ -17,6 +17,9 @@ export interface OutboundEmail {
   text: string;
   /** Optional HTML body. The plain text above is always kept as the alternative. */
   html?: string;
+  /** Where a reply should go. A no-reply From keeps the sending domain clean
+   *  while a person still receives what the reader writes back. */
+  replyTo?: string;
   /** Extra mail headers, e.g. List-Unsubscribe. */
   headers?: Record<string, string>;
 }
@@ -71,7 +74,7 @@ export class ResendEmailSender implements EmailSender {
       const res = await this.fetchImpl('https://api.resend.com/emails', {
         method: 'POST',
         headers: { Authorization: `Bearer ${this.apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ from: this.from, to: [message.to], subject: message.subject, text: message.text, ...(message.html ? { html: message.html } : {}), ...(message.headers ? { headers: message.headers } : {}) }),
+        body: JSON.stringify({ from: this.from, to: [message.to], subject: message.subject, text: message.text, ...(message.html ? { html: message.html } : {}), ...(message.replyTo ? { reply_to: message.replyTo } : {}), ...(message.headers ? { headers: message.headers } : {}) }),
         signal: AbortSignal.timeout(15_000),
       });
       const body: any = await res.json().catch(() => ({}));

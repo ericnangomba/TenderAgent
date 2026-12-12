@@ -165,6 +165,7 @@ export const AuthCard: React.FC<Props> = ({ onAuthChange, initialMode = 'login' 
                 Email me a code
               </button>
               {emailNote && <p className="text-xs text-emerald-800 mt-2">{emailNote}</p>}
+              <p className="text-xs text-stone-500 mt-2">The first code can land in Junk. If it does, mark it as not junk so the next one reaches your inbox.</p>
             </div>
           )}
           {error && (

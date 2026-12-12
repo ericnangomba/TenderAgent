@@ -74,6 +74,7 @@ test('an emailed code completes sign-in, names the mailbox and works once', asyn
   assert.equal(sent.json.email, maskEmail('email-mfa-1@example.invalid'));
   assert.equal(sent.json.expiresInMinutes, 10);
   assert.equal(sender.outbox[sender.outbox.length - 1].to, 'email-mfa-1@example.invalid', 'sent only to the registered address');
+  assert.equal(sender.outbox[sender.outbox.length - 1].replyTo, 'tenderagent@jertinetech.co.za', 'replies reach the support inbox');
 
   const code = lastCode(sender);
   const verified = await post('/api/auth/mfa/verify', pending, { code });

@@ -19,6 +19,7 @@
 import { createHash, randomInt } from 'node:crypto';
 import type { FoundationRepos } from './repos/types';
 import type { OutboundEmail } from './email/sender';
+import { SUPPORT_EMAIL } from '../supportContact';
 
 export const EMAIL_CODE_TTL_MS = 10 * 60 * 1000;
 export const EMAIL_CODE_TTL_MINUTES = 10;
@@ -44,6 +45,10 @@ export function maskEmail(email: string): string {
 export function emailCodeMessage(to: string, code: string, minutes = EMAIL_CODE_TTL_MINUTES): OutboundEmail {
   return {
     to,
+    // A bare no-reply address is one of the things junk filters dislike, and a
+    // person who replies to a sign-in code deserves an answer: replies go to
+    // the support inbox.
+    replyTo: SUPPORT_EMAIL,
     subject: 'Your TenderAgent sign-in code',
     text: [
       `Your TenderAgent sign-in code is ${code}`,
