@@ -12,7 +12,7 @@ import { Pool } from 'pg';
 import { createPostgresPilot } from './postgresPilot';
 import { AccountDeletionError } from '../accountLifecycle';
 import type {
-  FoundationRepos, Tenant, User, Session, Entitlement, BillingEventRecord, UsageCounter, TenantProfile, DeletionLedgerEntry, MfaRecord } from './types';
+  FoundationRepos, Tenant, User, Session, Entitlement, BillingEventRecord, UsageCounter, TenantProfile, DeletionLedgerEntry, MfaRecord, MfaEmailCode } from './types';
 import type { BidApplication } from '../readiness';
 import { createPostgresFeedSnapshotStore } from '../feedSnapshot';
 
@@ -119,6 +119,17 @@ export async function ensurePostgresSchema(pool: PoolLike): Promise<void> {
   await pool.query(`ALTER TABLE foundation_sessions ADD COLUMN IF NOT EXISTS mfa_verified boolean NOT NULL DEFAULT false`);
   await pool.query(`ALTER TABLE foundation_sessions ADD COLUMN IF NOT EXISTS pending_mfa boolean NOT NULL DEFAULT false`);
   await pool.query(`ALTER TABLE foundation_mfa ADD COLUMN IF NOT EXISTS last_totp_counter bigint NOT NULL DEFAULT -1`);
+  // Emailed second-factor codes: one row per user, digest only. Issuing a new
+  // code replaces the row, so an older code stops working immediately.
+  await pool.query(`CREATE TABLE IF NOT EXISTS foundation_mfa_email_codes (
+  user_id text PRIMARY KEY,
+  tenant_id text NOT NULL,
+  email text NOT NULL,
+  code_hash text NOT NULL,
+  attempts integer NOT NULL DEFAULT 0,
+  issued_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL
+)`);
   // Enquiry reference captured at sign-up from a tracked link. Reporting only:
   // nothing reads it for entitlement or usage.
   await pool.query(`ALTER TABLE foundation_users ADD COLUMN IF NOT EXISTS signup_ref text`);
@@ -173,7 +184,7 @@ export async function connectPostgres(uri: string, enableDeletionConstraints = f
  * Foreign-key row locks serialize every insert/update with tenant erasure,
  * including late webhook/usage writes, across processes. */
 export async function ensureTenantForeignKeys(pool: PoolLike): Promise<void> {
-  for (const table of ['users','sessions','entitlements','billing_events','usage_counters','profiles','applications','mfa']) {
+  for (const table of ['users','sessions','entitlements','billing_events','usage_counters','profiles','applications','mfa','mfa_email_codes']) {
     const name = `foundation_${table}_tenant_live`;
     await pool.query(`DO $$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '${name}' AND conrelid = 'foundation_${table}'::regclass) THEN
@@ -333,6 +344,39 @@ export function createPostgresRepos(pool: PoolLike, tenantConstraintsReady = fal
         const r = rows[0];
         return r ? { id: r.id, tenantId: r.tenant_id, email: r.email, passwordHash: r.password_hash, createdAt: asDate(r.created_at), signupRef: r.signup_ref ?? null } : null;
       },
+    },
+    mfaEmail: {
+      async put(rec: MfaEmailCode) {
+        await pool.query(
+          `INSERT INTO foundation_mfa_email_codes (user_id, tenant_id, email, code_hash, attempts, issued_at, expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           ON CONFLICT (user_id) DO UPDATE SET tenant_id=$2, email=$3, code_hash=$4, attempts=$5, issued_at=$6, expires_at=$7`,
+          [rec.userId, rec.tenantId, rec.email, rec.codeHash, rec.attempts, rec.issuedAt, rec.expiresAt],
+        );
+      },
+      async get(userId) {
+        const { rows } = await pool.query('SELECT * FROM foundation_mfa_email_codes WHERE user_id = $1', [userId]);
+        const r = rows[0];
+        return r ? {
+          userId: r.user_id, tenantId: r.tenant_id, email: r.email, codeHash: r.code_hash,
+          attempts: Number(r.attempts ?? 0), issuedAt: asDate(r.issued_at), expiresAt: asDate(r.expires_at),
+        } : null;
+      },
+      async consumeIfMatches(userId, codeHash, now) {
+        const { rows } = await pool.query(
+          'DELETE FROM foundation_mfa_email_codes WHERE user_id = $1 AND code_hash = $2 AND expires_at > $3 RETURNING user_id',
+          [userId, codeHash, now],
+        );
+        return rows.length === 1;
+      },
+      async recordFailure(userId) {
+        const { rows } = await pool.query(
+          'UPDATE foundation_mfa_email_codes SET attempts = attempts + 1 WHERE user_id = $1 RETURNING attempts',
+          [userId],
+        );
+        return Number(rows[0]?.attempts ?? 0);
+      },
+      async delete(userId) { await pool.query('DELETE FROM foundation_mfa_email_codes WHERE user_id = $1', [userId]); },
     },
     mfa: {
       async get(userId) {
