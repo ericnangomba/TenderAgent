@@ -190,6 +190,8 @@ export interface FoundationRepos {
    *  list we already had instead of an empty page. Absent on a driver that
    *  cannot keep it: the feed then behaves exactly as it did before. */
   feedSnapshot?: import('../feedSnapshot').FeedSnapshotStore;
+  /** Tenders already seen, kept in the database so an outage never empties the list. */
+  tenderArchive?: import('../tenderArchive').TenderArchiveStore;
 
   /** Atomic first grant only. Existing/revoked/paid entitlements are never replaced. */
   beta?: { redeem(e: Entitlement): Promise<void> };

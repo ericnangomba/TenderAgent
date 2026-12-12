@@ -23,6 +23,10 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
 
   const [syncStatus, setSyncStatus] = useState<any>(null);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [feedAsOf, setFeedAsOf] = useState<string | null>(null);
+  const [feedLive, setFeedLive] = useState<boolean>(true);
+  const [openCount, setOpenCount] = useState<number>(0);
+  const [closedCount, setClosedCount] = useState<number>(0);
 
   const provinces = ['All Provinces', 'Western Cape', 'National', 'Gauteng', 'KwaZulu-Natal', 'Mpumalanga', 'Eastern Cape', 'Free State', 'Limpopo', 'North West', 'Northern Cape'];
   const categories = ['All Categories', 'ICT & Technology', 'Civil & Construction', 'Security & Facilities', 'Logistics & Fleet', 'Professional Services'];
@@ -42,6 +46,10 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
           setLeads(data.leads);
           setSourceNote(data.source || '');
           setFeedStatus(data.status || null);
+          setFeedAsOf(data.asOf || null);
+          setFeedLive(data.live !== false);
+          setOpenCount(Number(data.openCount) || 0);
+          setClosedCount(Number(data.closedCount) || 0);
           return;
         }
       }
@@ -147,7 +155,7 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
         {feedStatus && (
           <div className={`mb-4 p-2.5 rounded-lg border text-xs ${feedStatus.lastError ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-emerald-50 border-emerald-200 text-emerald-800'} dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200`}>
             {feedStatus.lastSyncedAt
-              ? <span>Updated {new Date(feedStatus.lastSyncedAt).toLocaleString()} from {feedStatus.source}. {feedStatus.openCount} open tenders.</span>
+              ? <span>{feedStatus.lastError ? 'Live feed unavailable - showing the tenders stored on ' : 'Updated '}{new Date(feedStatus.lastSyncedAt).toLocaleString()} from {feedStatus.source}. {feedStatus.openCount} open tenders.</span>
               : <span>{feedStatus.lastError ? 'The tender list has not loaded yet.' : `Waiting for the first update from ${feedStatus.source}.`}</span>}
             {feedStatus.lastError && <span> The last update could not reach the National Treasury site ({feedStatus.lastError}). {feedStatus.openCount > 0 ? 'The previous list is shown.' : 'You can still upload a tender document in the RFP Analyzer.'}</span>}
             {syncStatus && syncStatus.refreshed === false && <span> Refreshed recently; try again in a few minutes.</span>}
@@ -203,7 +211,8 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
       {/* Results Header */}
       <div className={`flex items-center justify-between text-xs px-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
         <div>
-          Showing <span className={`font-semibold ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>{filteredLeads.length}</span> active opportunities
+          Showing <span className={`font-semibold ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>{filteredLeads.length}</span> tender{filteredLeads.length === 1 ? '' : 's'}
+          {closedCount > 0 && <span> ({openCount} open, {closedCount} closed)</span>}
           {sourceNote && <span> • Source: <span className="text-emerald-600 font-medium">{sourceNote}</span></span>}
         </div>
         <div className="flex items-center gap-1.5 text-slate-400">
@@ -214,8 +223,14 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
 
       {filteredLeads.length === 0 && !isLoading && (
         <div className={`border rounded-xl p-6 text-center text-xs ${isDarkMode ? 'bg-slate-900 border-slate-800 text-slate-400' : 'bg-white border-slate-200 text-slate-600'}`}>
-          <p className={`font-semibold mb-1 ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>No open tenders loaded yet</p>
-          <p>The list updates hourly from National Treasury open data. You can also upload a tender document in the RFP Analyzer.</p>
+          <p className={`font-semibold mb-1 ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>
+            {feedAsOf ? 'No tenders match this search' : 'No tenders stored yet'}
+          </p>
+          <p>
+            {feedAsOf
+              ? `The list is from ${new Date(feedAsOf).toLocaleString()}${feedLive ? '' : ', because the National Treasury site is not answering right now'}. Clear the search or try a different province.`
+              : 'The list updates hourly from National Treasury open data, and nothing has been stored from a successful pull yet. You can also upload a tender document in the RFP Analyzer.'}
+          </p>
         </div>
       )}
 

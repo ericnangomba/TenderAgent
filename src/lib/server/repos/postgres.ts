@@ -15,6 +15,7 @@ import type {
   FoundationRepos, Tenant, User, Session, Entitlement, BillingEventRecord, UsageCounter, TenantProfile, DeletionLedgerEntry, MfaRecord, MfaEmailCode } from './types';
 import type { BidApplication } from '../readiness';
 import { createPostgresFeedSnapshotStore } from '../feedSnapshot';
+import { createPostgresTenderArchive } from '../tenderArchive';
 
 /** Minimal pool surface so pg-mem adapters work in tests. */
 export interface PoolLike {
@@ -284,6 +285,7 @@ export function createPostgresRepos(pool: PoolLike, tenantConstraintsReady = fal
   return {
     pilot: typeof (pool as any).connect === 'function' ? createPostgresPilot(pool as any) : undefined,
     feedSnapshot: createPostgresFeedSnapshotStore(pool),
+    tenderArchive: createPostgresTenderArchive(pool),
     accountDeletion: tenantConstraintsReady && typeof (pool as any).connect === 'function' ? {
       erase: (tenantId: string) => erasePostgresTenant(pool as DeletionPool, tenantId),
     } : undefined,

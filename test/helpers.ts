@@ -79,9 +79,9 @@ app.use('/api', foundation.apiCacheHeaders);
   // Real tender-feed routes on a per-app store seeded exactly like server.ts.
   const tenderStore = new Map<string, any>();
   SAMPLE_TENDERS.forEach((t: any) => tenderStore.set(t.referenceNumber, t));
-  registerTenderFeedRoutes(app, { foundation, store: tenderStore });
-  const mailSender = new LogEmailSender();
   const feedStatus = { source: 'test', lastAttemptAt: null, lastSyncedAt: new Date().toISOString(), lastError: null, warning: null, openCount: 0 };
+  registerTenderFeedRoutes(app, { foundation, store: tenderStore, status: feedStatus as any, archive: foundation.repos.tenderArchive });
+  const mailSender = new LogEmailSender();
   const morningDeps = { foundation, store: tenderStore, status: feedStatus, sender: mailSender, appUrl: 'https://app.test', deliveryEnabled: true };
   registerMorningEmailRoutes(app, morningDeps);
 

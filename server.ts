@@ -7,8 +7,9 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { executeRfpPipeline, inMemoryTenderStore, activeLlmConfig, resolveServerLlmConfig, publicLlmConfigView } from './src/lib/agents/mastraEngine';
 import { encryptProfileFields, decryptProfileFields, fieldEncryptionEnabled, profileForClient, prepareProfileSave } from './src/lib/server/fieldCrypto';
-import { createFeedStatus, refreshOcdsFeed } from './src/lib/server/ocdsSync';
+import { createFeedStatus, refreshOcdsFeed, OCDS_KEY_PREFIX } from './src/lib/server/ocdsSync';
 import { restoreFeedSnapshot, saveFeedSnapshot } from './src/lib/server/feedSnapshot';
+import { archiveTenders } from './src/lib/server/tenderArchive';
 import { extractTextFromPdf, isRawPdfString, parseRawPdfString } from './src/lib/services/documentParser';
 import { detectLocalModels } from './src/lib/services/localModelDetector';
 import { registerTenderFeedRoutes } from './src/lib/server/tenderFeed';
@@ -420,6 +421,7 @@ registerParseJobRoutes(app);
 // test harness so route security is exercised against the real handlers.
 const feedStatus = createFeedStatus();
 const feedSnapshot = foundation.repos.feedSnapshot;
+const tenderArchive = foundation.repos.tenderArchive;
 // Put the last good list back before the first sync of this process. A redeploy
 // during a Treasury outage then shows the tenders we already had, with the time
 // of the sync that actually produced them, instead of an empty page.
@@ -427,12 +429,36 @@ const feedRestored = await restoreFeedSnapshot(feedSnapshot, inMemoryTenderStore
 if (feedRestored) {
   console.log(`[tender-feed] restored ${feedStatus.openCount} tenders from the last good sync at ${feedStatus.lastSyncedAt}`);
 }
+// Then everything a sync has ever stored, which is what keeps the list alive
+// through a long outage: the snapshot only holds the last good pull, the
+// archive holds every tender we have seen (closed ones too, as history).
+if (tenderArchive) {
+  try {
+    const stored = await tenderArchive.readAll();
+    let added = 0;
+    for (const record of stored) {
+      const key = OCDS_KEY_PREFIX + record.referenceNumber;
+      if (inMemoryTenderStore.has(key)) continue;
+      inMemoryTenderStore.set(key, record);
+      added += 1;
+    }
+    if (added) console.log(`[tender-feed] loaded ${added} tenders from the database`);
+  } catch (err: any) {
+    console.error(`[tender-feed] could not read the stored tender list: ${String(err?.message || err)}`);
+  }
+}
 // Keep each list that a sync actually produced, so the next process can show it.
 const refreshFeed = async () => {
   await refreshOcdsFeed(inMemoryTenderStore, feedStatus, { days: 60 });
+  if (!feedStatus.lastError && feedStatus.lastSyncedAt) {
+    const fresh = Array.from(inMemoryTenderStore.entries())
+      .filter(([key]) => key.startsWith(OCDS_KEY_PREFIX))
+      .map(([, record]) => record);
+    await archiveTenders(tenderArchive, fresh);
+  }
   await saveFeedSnapshot(feedSnapshot, feedStatus, inMemoryTenderStore);
 };
-registerTenderFeedRoutes(app, { foundation, store: inMemoryTenderStore, status: feedStatus, refresh: refreshFeed });
+registerTenderFeedRoutes(app, { foundation, store: inMemoryTenderStore, status: feedStatus, refresh: refreshFeed, archive: tenderArchive });
 
 // Morning shortlist email. Off unless a live provider is configured AND
 // MORNING_EMAIL_ENABLED=true. MORNING_EMAIL_ALLOWLIST (comma list) limits who

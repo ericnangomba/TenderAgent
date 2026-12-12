@@ -23,6 +23,7 @@ import { profileForClient } from './fieldCrypto';
 import { buildMorningShortlist } from './morningShortlist';
 
 import { readTenderDocuments, type TenderDocumentResult, type PortalDoc } from './portalDocument';
+import type { TenderArchiveStore } from './tenderArchive';
 
 export interface TenderFeedDeps {
   foundation: Foundation;
@@ -33,17 +34,41 @@ export interface TenderFeedDeps {
   refresh?: () => Promise<unknown>;
   /** Reads a tender's public portal documents. Tests inject a stub; default hits the portal. */
   readDocuments?: (docs: PortalDoc[]) => Promise<TenderDocumentResult>;
+  /** Tenders a sync already stored, read when this process has none in memory. */
+  archive?: TenderArchiveStore;
 }
 
 const MIN_MANUAL_REFRESH_MS = 5 * 60 * 1000;
 const DOC_WINDOW_MS = 10 * 60 * 1000;
 const DOC_MAX_PER_WINDOW = 20;
+/** How many recently closed tenders stay on the Discovery list as history. */
+const CLOSED_HISTORY_LIMIT = 40;
 
 export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): void {
   const { foundation, store, refresh } = deps;
   const status = deps.status || createFeedStatus();
   const readDocuments = deps.readDocuments || ((docs: PortalDoc[]) => readTenderDocuments(docs));
   const docHits = new Map<string, number[]>();
+  const archive = deps.archive;
+
+  /**
+   * The tenders we can show. This process's feed first; when it holds nothing
+   * (a restart during an outage, or a sync that never succeeded here) the
+   * tenders a previous sync stored, so a new account still sees a list.
+   * Only the shared public feed is archived, so nothing tenant-specific leaks.
+   */
+  const knownTenders = async (tenantId?: string): Promise<any[]> => {
+    const visible = Array.from(store.values()).filter(
+      (t: any) => !t.tenantId || (tenantId ? t.tenantId === tenantId : false)
+    );
+    if (visible.length || !archive) return visible;
+    try {
+      return await archive.readAll();
+    } catch (err: any) {
+      console.error(`[tender-feed] could not read the stored tender list: ${String(err?.message || err)}`);
+      return [];
+    }
+  };
 
   // Analyze straight from the portal: reads the public document(s) the portal
   // lists for one tender. The client only names the tender; the document URLs
@@ -80,20 +105,31 @@ export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): vo
   });
 
   // Discovery feed: the shared public records, as leads. No fixture data.
-  app.get('/api/scrape', (req: Request, res: Response) => {
+  // Open tenders come first; tenders that have already closed stay on the list
+  // as history (marked closed, newest first), so a Treasury outage never leaves
+  // a signed-in person looking at an empty product.
+  app.get('/api/scrape', async (req: Request, res: Response) => {
     const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
     const province = typeof req.query.province === 'string' ? req.query.province : '';
-    let records = Array.from(store.values()).filter((t: any) => !t.tenantId && t.closingDate && Date.parse(t.closingDate) > Date.now());
+    const now = Date.now();
+    let records = (await knownTenders()).filter((t: any) => t.closingDate && !Number.isNaN(Date.parse(t.closingDate)));
     if (q) records = records.filter((t: any) => `${t.title} ${t.issuingDepartment} ${t.referenceNumber} ${t.rawTextExcerpt}`.toLowerCase().includes(q));
     // Province is not in the source data. A province filter only keeps records that state one.
     if (province && province !== 'All Provinces') records = records.filter((t: any) => (t.province || '').toLowerCase().includes(province.toLowerCase()));
-    records.sort((a: any, b: any) => Date.parse(a.closingDate) - Date.parse(b.closingDate));
-    const leads = records.map((t: any) => ({
+    const open = records
+      .filter((t: any) => Date.parse(t.closingDate) > now)
+      .sort((a: any, b: any) => Date.parse(a.closingDate) - Date.parse(b.closingDate));
+    const closed = records
+      .filter((t: any) => Date.parse(t.closingDate) <= now)
+      .sort((a: any, b: any) => Date.parse(b.closingDate) - Date.parse(a.closingDate))
+      .slice(0, CLOSED_HISTORY_LIMIT);
+    const leads = [...open, ...closed].map((t: any) => ({
       id: `ocds-${t.referenceNumber}`,
       title: t.title,
       referenceNumber: t.referenceNumber,
       department: t.issuingDepartment || '',
       closingDate: t.closingDate,
+      closed: Date.parse(t.closingDate) <= now,
       province: t.province || '',
       category: t.category || '',
       budgetEst: t.estimatedBudget || '',
@@ -106,7 +142,19 @@ export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): vo
       documents: t.documents || [],
       documentCount: Array.isArray(t.documents) ? t.documents.length : 0
     }));
-    res.json({ success: true, leads, count: leads.length, source: leads.length ? status.source : 'No tenders loaded yet', status });
+    res.json({
+      success: true,
+      leads,
+      count: leads.length,
+      openCount: open.length,
+      closedCount: closed.length,
+      // When the list is from, and whether the last live attempt worked, so the
+      // page can say "stored list from <date>" plainly instead of implying live.
+      asOf: status.lastSyncedAt,
+      live: !status.lastError,
+      source: leads.length ? status.source : 'No tenders loaded yet',
+      status
+    });
   });
 
 
@@ -129,12 +177,23 @@ export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): vo
   app.get('/api/shortlist', foundation.requireAuth, async (req: Request, res: Response) => {
     const stored = await foundation.repos.profiles.get(req.auth!.tenantId);
     const profile = stored ? profileForClient(foundation.config.profileFieldKey, stored.profile) : {};
-    const tenders = Array.from(store.values()).filter(
-      (t: any) => !t.tenantId || t.tenantId === req.auth!.tenantId
-    );
+    const tenders = await knownTenders(req.auth!.tenantId);
     const docCounts = new Map<string, number>();
     for (const t of tenders as any[]) docCounts.set(t.referenceNumber, Array.isArray(t.documents) ? t.documents.length : 0);
     const items = buildMorningShortlist(tenders, profile as any, new Date()).map(i => ({ ...i, documentCount: docCounts.get(i.referenceNumber) || 0 }));
-    res.json({ success: true, count: items.length, items, generatedAt: new Date().toISOString(), status });
+    const now = Date.now();
+    const openCount = (tenders as any[]).filter((t: any) => t.closingDate && Date.parse(t.closingDate) > now).length;
+    res.json({
+      success: true,
+      count: items.length,
+      items,
+      generatedAt: new Date().toISOString(),
+      // Enough for the page to say why a list is empty and when it is from.
+      asOf: status.lastSyncedAt,
+      live: !status.lastError,
+      storedCount: tenders.length,
+      openCount,
+      status
+    });
   });
 }

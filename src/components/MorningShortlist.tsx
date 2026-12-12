@@ -36,6 +36,8 @@ const VERDICT_STYLE: Record<ShortlistItem['verdict'], { label: string; classes: 
 export const MorningShortlist: React.FC<MorningShortlistProps> = ({ signedIn, onSelectTenderForAnalysis, isDarkMode = false }) => {
   const [items, setItems] = useState<ShortlistItem[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [feedAsOf, setFeedAsOf] = useState<string | null>(null);
+  const [storedCount, setStoredCount] = useState(0);
 
   useEffect(() => {
     if (!signedIn) return;
@@ -45,7 +47,11 @@ export const MorningShortlist: React.FC<MorningShortlistProps> = ({ signedIn, on
         const res = await fetch('/api/shortlist');
         if (!res.ok) return;
         const data = await res.json().catch(() => null);
-        if (!cancelled && data?.success && Array.isArray(data.items)) setItems(data.items);
+        if (!cancelled && data?.success && Array.isArray(data.items)) {
+          setItems(data.items);
+          setFeedAsOf(data.asOf || null);
+          setStoredCount(Number(data.storedCount) || 0);
+        }
       } catch {
         // Shortlist is additive: a failed fetch hides the panel, never breaks the feed.
       } finally {
@@ -64,7 +70,11 @@ export const MorningShortlist: React.FC<MorningShortlistProps> = ({ signedIn, on
           <Sunrise className="w-5 h-5 text-amber-500" />
           <h3 className={`text-sm sm:text-base font-bold ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Morning Shortlist</h3>
         </div>
-        <p>Nothing to rank yet. Open tenders will appear here, ranked against your company profile, once a tender sync has run for your account.</p>
+        <p>
+          {feedAsOf
+            ? `No open tenders in the stored list from ${new Date(feedAsOf).toLocaleString()}${storedCount ? ` (${storedCount} stored, all past their closing date)` : ''}. Open tenders come back here as soon as the National Treasury feed answers again.`
+            : 'Nothing to rank yet. Open tenders will appear here, ranked against your company profile, once a tender sync has run for your account.'}
+        </p>
       </div>
     );
   }
