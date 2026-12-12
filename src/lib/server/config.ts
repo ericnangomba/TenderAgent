@@ -118,8 +118,11 @@ export interface FoundationConfig {
    * into the deployment environment to grant access.
    */
   adminUserIds: string[];
-  /** Enforce TOTP MFA on admin routes (owner requirement). Default on;
-   *  ADMIN_MFA_ENFORCED=false is the operator escape hatch for recovery. */
+  /** Enforce a second factor on admin routes and at admin sign-in (owner
+   *  requirement). Default on. ADMIN_MFA_ENFORCED=false is the operator escape
+   *  hatch: an enrolled admin then signs in with the password alone and admin
+   *  routes stop demanding a verified factor. It is a recovery setting, not a
+   *  normal running mode - turn it back on once access is restored. */
   adminMfaEnforced: boolean;
   /** AES-256-GCM key source for sensitive profile fields at rest (empty = off, reported in /api/health). */
   profileFieldKey: string;
