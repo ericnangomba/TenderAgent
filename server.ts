@@ -36,9 +36,15 @@ assertSafeConfig(foundationConfig);
 // example EMAIL_PROVIDER=resend without a key) falls back to the log sender,
 // which sends nothing; the email option then reports itself unavailable rather
 // than promising a code that never arrives.
+// Email: reuse the Resend settings the morning digest already sends with. A
+// key alone is enough - the provider and a from address are derived here, so
+// switching on sign-in codes needs no extra variables in the deployment.
+const resendKey = process.env.RESEND_API_KEY;
+const emailProvider = process.env.EMAIL_PROVIDER || (resendKey ? 'resend' : undefined);
+const emailFrom = process.env.EMAIL_FROM || (resendKey ? 'TenderAgent <no-reply@jertinetech.co.za>' : undefined);
 let emailSender: EmailSender = new LogEmailSender();
 try {
-  emailSender = createEmailSender({ provider: process.env.EMAIL_PROVIDER, apiKey: process.env.RESEND_API_KEY, from: process.env.EMAIL_FROM });
+  emailSender = createEmailSender({ provider: emailProvider, apiKey: resendKey, from: emailFrom });
 } catch (err: any) {
   console.error(`[email] ${err.message} Using the log sender (nothing is sent).`);
 }
