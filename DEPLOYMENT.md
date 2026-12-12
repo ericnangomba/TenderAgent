@@ -51,6 +51,17 @@ just works (no CORS, no SameSite=None).
     the app masks them as unavailable with a warning and preserves the stored data across unrelated
     profile saves, but recovery means restoring the original key; without it the
     affected users must re-enter their PIN. Never send the key over chat or email.
+  - `EMAIL_PROVIDER=resend`, `RESEND_API_KEY`, `EMAIL_FROM` (an address on a
+    verified Resend domain) turn on real email delivery. The two-factor screen
+    offers "Email me a code" only when a delivering sender is configured: with
+    no provider the log sender records the message and sends nothing, so the
+    option reports itself unavailable instead of promising a code that never
+    arrives. A misconfigured provider falls back to the log sender at boot and
+    logs one line; it does not stop the app.
+  - `ADMIN_MFA_ENFORCED` defaults to on. Setting it to `false` is a temporary
+    recovery step: an enrolled admin then signs in with the password alone and
+    the admin routes stop demanding a verified second factor. Set it back to
+    on (or remove it) once access is restored - it is not a normal running mode.
   - `PUBLIC_ORIGIN=https://tenderagent.jertinetech.co.za` (exact, no trailing
     slash: the origin check accepts this one proxied origin in addition to
     a same-host match; every look-alike stays rejected)
