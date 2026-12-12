@@ -66,34 +66,96 @@ export interface ShortlistItem {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** South Africa has no daylight saving: SAST is UTC+2 all year. */
+const SAST_OFFSET_MS = 2 * 60 * 60 * 1000;
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 
 function parseClosingDate(value: string | Date | undefined): Date | null {
   if (!value) return null;
+  if (typeof value === 'string' && DATE_ONLY.test(value.trim())) {
+    // A bare date means the closing day in South Africa, not midnight UTC:
+    // the tender stays open until that day ends in SAST.
+    const d = new Date(`${value.trim()}T23:59:59.999+02:00`);
+    return Number.isNaN(d.getTime()) ? null : d;
+  }
   const d = value instanceof Date ? value : new Date(value);
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-/** Extract the grade digits from a CIDB string like '7CE (or 6CE PE)'. */
-export function cidbGradeDigits(grading: string | undefined): number[] {
-  if (!grading) return [];
-  const out: number[] = [];
-  for (const m of grading.matchAll(/([1-9])\s*[A-Z]{2}/g)) out.push(Number(m[1]));
-  return out;
+/** Whole SAST calendar days from one instant to another; 0 means the same day. */
+function sastDayNumber(d: Date): number {
+  return Math.floor((d.getTime() + SAST_OFFSET_MS) / DAY_MS);
 }
 
 /**
- * A contractor qualifies for a required grade when their own grade digit is
- * less than or equal to the highest digit the tender accepts (lower digit =
- * higher capability in CIDB). '7CE (or 6CE PE)' accepts digits 6 and 7, so a
- * 6GB, 7CE or 5CE contractor qualifies; an 8CE contractor does not.
+ * CIDB classes of works (cidb Register of Contractors): CE civil engineering,
+ * GB general building, EE electrical engineering, ME mechanical engineering,
+ * EB/EP electrical building and infrastructure, and the specialist SA-SQ
+ * classes. Each class is its own register.
+ */
+const CIDB_TOKEN_SOURCE = '\\b([1-9])\\s?(CE|EE|GB|ME|EB|EP|S[A-Q])(\\s?PE)?\\b';
+
+export interface CidbGrading {
+  /** 1 to 9. Nine is the highest grade and carries the highest tender value limit. */
+  grade: number;
+  /** Two-letter class of works, e.g. 'CE' or 'GB'. */
+  className: string;
+  /** Potentially emerging status, e.g. '6GBPE'. */
+  pe: boolean;
+}
+
+/** Every CIDB grading in a string: '7CE (or 6CE PE)' -> 7CE, and 6CE with PE. */
+export function parseCidbGradings(value: string | undefined): CidbGrading[] {
+  if (!value) return [];
+  const out: CidbGrading[] = [];
+  for (const m of value.matchAll(new RegExp(CIDB_TOKEN_SOURCE, 'gi'))) {
+    out.push({ grade: Number(m[1]), className: m[2].toUpperCase(), pe: Boolean(m[3]) });
+  }
+  return out;
+}
+
+function meetsGrade(held: CidbGrading, required: CidbGrading): boolean {
+  if (required.pe) {
+    // The tender named the PE route ("6CE PE"): a PE contractor at that grade
+    // or one grade below it qualifies. A contractor without PE status does not
+    // ride the uplift, and a non-PE grade below the bar does not clear it.
+    return held.pe && held.grade + 1 >= required.grade;
+  }
+  return held.grade >= required.grade;
+}
+
+/**
+ * Does the profile's grading clear the tender's CIDB requirement?
+ *
+ * The rules are cidb's own (Register of Contractors, cidb.org.za):
+ *  - the class of works must be the same. CE, GB and the specialist classes
+ *    are separate registers, and the CID Regulations bar awarding work outside
+ *    a contractor's registered class, so a 9GB never clears a 7CE tender;
+ *  - grade 9 is the highest, and a tender for a grade accepts that grade "or
+ *    higher", so an 8CE clears a 7CE requirement;
+ *  - a tender naming the PE route ("7CE or 6CE PE") also accepts a PE
+ *    contractor one grade below.
  */
 export function cidbQualifies(required: string | undefined, held: string | undefined): boolean {
-  const requiredDigits = cidbGradeDigits(required);
-  if (requiredDigits.length === 0) return true; // nothing parseable = no bar to check
-  const heldDigits = cidbGradeDigits(held);
-  if (heldDigits.length === 0) return false;
-  const bar = Math.max(...requiredDigits);
-  return heldDigits.some(d => d <= bar);
+  const need = parseCidbGradings(required);
+  if (need.length === 0) return true; // nothing parseable = no bar to check
+  const have = parseCidbGradings(held);
+  if (have.length === 0) return false;
+  return need.some(req => have.some(h => h.className === req.className && meetsGrade(h, req)));
+}
+
+/** Why the held grading does not clear the requirement, in plain words. */
+function cidbGap(required: string, held: string): string {
+  const need = parseCidbGradings(required);
+  const have = parseCidbGradings(held);
+  if (have.length === 0) {
+    return `Tender requires CIDB ${required}; "${held}" is not a readable CIDB grading (one digit and two letters, e.g. 6CE).`;
+  }
+  const sameClass = need.some(r => have.some(h => h.className === r.className));
+  if (!sameClass) {
+    return `Tender requires CIDB ${required}; profile holds ${held} - a different class of works, and each CIDB class is its own register.`;
+  }
+  return `Tender requires CIDB ${required}; profile holds ${held} - below the grade the tender asks for.`;
 }
 
 export function rankTenderAgainstProfile(
@@ -103,8 +165,9 @@ export function rankTenderAgainstProfile(
 ): ShortlistItem | null {
   const closing = parseClosingDate(tender.closingDate);
   if (!closing) return null;
-  const daysToClose = Math.ceil((closing.getTime() - now.getTime()) / DAY_MS);
-  if (daysToClose < 0) return null; // already closed: not a morning candidate
+  // Off the shortlist at the closing moment itself, not at the end of that day.
+  if (closing.getTime() <= now.getTime()) return null;
+  const daysToClose = Math.max(0, sastDayNumber(closing) - sastDayNumber(now));
 
   const requirementsKnown = Boolean(tender.extractedComplianceChecklist);
   const checklist = tender.extractedComplianceChecklist || {};
@@ -151,10 +214,11 @@ export function rankTenderAgainstProfile(
 
   if (tender.cidbGradingRequired) {
     applicable += 1;
-    if (cidbQualifies(tender.cidbGradingRequired, profile.cidbGrading)) {
-      met.push(`CIDB grading ${profile.cidbGrading} meets the required ${tender.cidbGradingRequired}.`);
-    } else if ((profile.cidbGrading || '').trim()) {
-      gaps.push(`Tender requires CIDB ${tender.cidbGradingRequired}; profile holds ${profile.cidbGrading}.`);
+    const held = (profile.cidbGrading || '').trim();
+    if (cidbQualifies(tender.cidbGradingRequired, held)) {
+      met.push(`CIDB grading ${held} meets the required ${tender.cidbGradingRequired}.`);
+    } else if (held) {
+      gaps.push(cidbGap(tender.cidbGradingRequired, held));
     } else {
       gaps.push(`Tender requires CIDB ${tender.cidbGradingRequired}; profile has no CIDB grading on file.`);
     }

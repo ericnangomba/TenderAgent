@@ -1,7 +1,7 @@
 /** Morning shortlist: pure ranker units + the /api/shortlist session boundary. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildMorningShortlist, cidbQualifies, cidbGradeDigits } from '../src/lib/server/morningShortlist';
+import { buildMorningShortlist, cidbQualifies, parseCidbGradings } from '../src/lib/server/morningShortlist';
 import { startTestApp, stopTestApp, signup } from './helpers';
 
 const NOW = new Date('2026-12-05T10:00:00.000Z');
@@ -36,16 +36,57 @@ const FULL_PROFILE = {
   province: 'Western Cape'
 };
 
-test('cidb grade parsing and qualification', () => {
-  assert.deepEqual(cidbGradeDigits('7CE (or 6CE PE Potentially Emerging)'), [7, 6]);
-  assert.deepEqual(cidbGradeDigits('1ME or 2ME (Mechanical Engineering)'), [1, 2]);
-  assert.deepEqual(cidbGradeDigits(undefined), []);
-  assert.equal(cidbQualifies('7CE (or 6CE PE)', '6CE'), true);
+test('cidb parsing keeps grade, class and PE status apart', () => {
+  assert.deepEqual(parseCidbGradings('7CE (or 6CE PE Potentially Emerging)'), [
+    { grade: 7, className: 'CE', pe: false },
+    { grade: 6, className: 'CE', pe: true }
+  ]);
+  assert.deepEqual(parseCidbGradings('1ME or 2ME (Mechanical Engineering)'), [
+    { grade: 1, className: 'ME', pe: false },
+    { grade: 2, className: 'ME', pe: false }
+  ]);
+  assert.deepEqual(parseCidbGradings('4GBPE'), [{ grade: 4, className: 'GB', pe: true }]);
+  assert.deepEqual(parseCidbGradings('grade 3 EB works'), [{ grade: 3, className: 'EB', pe: false }]);
+  assert.deepEqual(parseCidbGradings(undefined), []);
+});
+
+test('cidb matching: same class only, and a higher grade clears a lower requirement', () => {
+  // Within CE, 7CE accepts its own grade or higher (grade 9 is the highest).
   assert.equal(cidbQualifies('7CE (or 6CE PE)', '7CE'), true);
-  assert.equal(cidbQualifies('7CE (or 6CE PE)', '5GB'), true, 'higher capability qualifies');
-  assert.equal(cidbQualifies('7CE (or 6CE PE)', '8CE'), false);
-  assert.equal(cidbQualifies('7CE (or 6CE PE)', ''), false);
+  assert.equal(cidbQualifies('7CE (or 6CE PE)', '8CE'), true, 'a higher grade meets a lower requirement');
+  assert.equal(cidbQualifies('7CE (or 6CE PE)', '9CE'), true);
+  assert.equal(cidbQualifies('7CE (or 6CE PE)', '6CE'), false, 'a plain 6CE is below 7CE and holds no PE uplift');
+  assert.equal(cidbQualifies('7CE (or 6CE PE)', '5CE'), false, 'two grades below the bar');
+  assert.equal(cidbQualifies('7CE', '6CE'), false, 'a plain 6CE cannot bid a 7CE tender');
+
+  // A different class of works is a different register, whatever the grade.
+  assert.equal(cidbQualifies('7CE (or 6CE PE)', '5GB'), false, 'GB does not clear a CE requirement');
+  assert.equal(cidbQualifies('7CE (or 6CE PE)', '9GB'), false, 'even a top GB grade cannot bid CE work');
+  assert.equal(cidbQualifies('3GB', '4GB'), true);
+  assert.equal(cidbQualifies('3GB', '2GB'), false);
+  assert.equal(cidbQualifies('3EB', '3EB'), true);
+
+  // The PE uplift applies only where the tender offers it.
+  assert.equal(cidbQualifies('7CE (or 6CE PE)', '6CEPE'), true);
+  assert.equal(cidbQualifies('7CE (or 6CE PE)', '6CE PE'), true);
+  assert.equal(cidbQualifies('7CE', '6CE PE'), false, 'a 7CE tender did not offer the PE route');
+
+  // Nothing to check, or nothing held.
   assert.equal(cidbQualifies(undefined, '6CE'), true, 'no requirement never blocks');
+  assert.equal(cidbQualifies('7CE (or 6CE PE)', ''), false);
+  assert.equal(cidbQualifies('7CE (or 6CE PE)', 'not a grading'), false);
+});
+
+test('the shortlist never clears a requirement in the wrong class, and takes a higher grade', () => {
+  const needs7CE = tender({ referenceNumber: 'TEST/7CE', cidbGradingRequired: '7CE' });
+
+  const [wrongClass] = buildMorningShortlist([needs7CE], { ...FULL_PROFILE, cidbGrading: '9GB' }, NOW);
+  assert.equal(wrongClass.verdict, 'close', 'one gap: the class');
+  assert.ok(wrongClass.gaps.some(g => g.includes('different class of works')), 'a 9GB must not clear a 7CE tender, and the class mismatch is named');
+
+  const [higherGrade] = buildMorningShortlist([needs7CE], { ...FULL_PROFILE, cidbGrading: '8CE' }, NOW);
+  assert.equal(higherGrade.verdict, 'ready', 'an 8CE must clear a 7CE tender');
+  assert.ok(higherGrade.met.some(m => m.includes('8CE') && m.includes('7CE')));
 });
 
 test('full profile ranks ready with evidence for every met requirement', () => {
@@ -78,10 +119,10 @@ test('one gap is close; saved-but-undecryptable PIN still counts as on file', ()
 test('closed tenders are excluded; verdicts sort ready, close, gaps, then soonest', () => {
   const closed = tender({ referenceNumber: 'TEST/CLOSED', closingDate: '2026-12-01T10:00:00.000Z' });
   const ready = tender({ referenceNumber: 'TEST/READY' });
-  // Profile holds 6CE, so a '5CE' bar is one CIDB gap: close.
-  const close = tender({ referenceNumber: 'TEST/CLOSE', cidbGradingRequired: '5CE' });
+  // Profile holds 6CE, so an 8CE bar is one CIDB gap: close.
+  const close = tender({ referenceNumber: 'TEST/CLOSE', cidbGradingRequired: '8CE' });
   // CIDB gap plus a province mismatch: gaps.
-  const gaps = tender({ referenceNumber: 'TEST/GAPS', cidbGradingRequired: '5CE', province: 'Eastern Cape' });
+  const gaps = tender({ referenceNumber: 'TEST/GAPS', cidbGradingRequired: '8CE', province: 'Eastern Cape' });
   const items = buildMorningShortlist([gaps, closed, close, ready], FULL_PROFILE, NOW);
   assert.ok(!items.some(i => i.referenceNumber === 'TEST/CLOSED'), 'closed tender excluded');
   assert.deepEqual(items.map(i => i.referenceNumber), ['TEST/READY', 'TEST/CLOSE', 'TEST/GAPS']);
@@ -90,6 +131,32 @@ test('closed tenders are excluded; verdicts sort ready, close, gaps, then soones
   const sooner = tender({ referenceNumber: 'TEST/SOONER', closingDate: '2026-12-08T10:00:00.000Z' });
   const ordered = buildMorningShortlist([later, sooner], FULL_PROFILE, NOW);
   assert.equal(ordered[0].referenceNumber, 'TEST/SOONER', 'same verdict: soonest closing first');
+});
+
+test('a tender leaves the shortlist at its closing moment, not 24 hours later', () => {
+  const closingSoon = tender({ referenceNumber: 'TEST/SOON', closingDate: '2026-12-05T10:30:00.000Z' });
+  const closedAnHourAgo = tender({ referenceNumber: 'TEST/CLOSED-1H', closingDate: '2026-12-05T09:00:00.000Z' });
+  const closedLastNight = tender({ referenceNumber: 'TEST/CLOSED-23H', closingDate: '2026-12-04T11:00:00.000Z' });
+  const closingRightNow = tender({ referenceNumber: 'TEST/NOW', closingDate: NOW.toISOString() });
+  const items = buildMorningShortlist([closedLastNight, closingSoon, closedAnHourAgo, closingRightNow], FULL_PROFILE, NOW);
+  assert.deepEqual(items.map(i => i.referenceNumber), ['TEST/SOON'], 'only the tender still open is listed');
+  assert.equal(items[0].daysToClose, 0, 'closing today reads as today, not 1 day');
+});
+
+test('the closing day is counted in SAST, not UTC', () => {
+  // 00:30 on Sunday 6 December in Johannesburg (22:30Z on Saturday).
+  const justAfterMidnight = new Date('2026-12-05T22:30:00.000Z');
+  const closesSundayMorning = tender({ referenceNumber: 'TEST/SAST', closingDate: '2026-12-06T09:00:00.000Z' }); // 11:00 SAST Sunday
+  const [item] = buildMorningShortlist([closesSundayMorning], FULL_PROFILE, justAfterMidnight);
+  assert.equal(item.daysToClose, 0, 'same SAST day: it closes today');
+});
+
+test('a bare closing date means the end of that day in SAST', () => {
+  const dateOnly = tender({ referenceNumber: 'TEST/DATE-ONLY', closingDate: '2026-12-06' });
+  const lateOnTheDay = new Date('2026-12-06T20:00:00.000Z'); // 22:00 SAST on 6 Dec
+  assert.equal(buildMorningShortlist([dateOnly], FULL_PROFILE, lateOnTheDay).length, 1, 'still open late on its closing day');
+  const afterMidnight = new Date('2026-12-06T22:30:00.000Z'); // 00:30 SAST on 7 Dec
+  assert.equal(buildMorningShortlist([dateOnly], FULL_PROFILE, afterMidnight).length, 0, 'gone once the SAST day is over');
 });
 
 test('anonymous GET /api/shortlist is denied in every mode', async () => {
