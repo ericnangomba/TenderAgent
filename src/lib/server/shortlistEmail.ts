@@ -69,6 +69,8 @@ export interface DigestInput {
   to: string;
   items: ShortlistItem[];
   feedUpdatedAt: Date | string | null;
+  /** True when the list came from the stored archive because the live feed is stale. */
+  feedStale?: boolean;
   unsubscribeUrl: string;
   appUrl: string;
 }
@@ -78,8 +80,10 @@ export function buildDigestEmail(input: DigestInput): OutboundEmail | null {
   if (!items.length) return null;
   const updated = input.feedUpdatedAt ? new Date(input.feedUpdatedAt) : null;
   const updatedText = updated && !Number.isNaN(updated.getTime())
-    ? `Tender feed last updated ${sast(updated.toISOString())} (SA time).`
-    : 'Tender feed last-updated time is not available.';
+    ? input.feedStale
+      ? `The live tender feed is not answering. This list is the tenders stored from the last good pull on ${sast(updated.toISOString())} (SA time); only tenders still open are listed.`
+      : `Tender feed last updated ${sast(updated.toISOString())} (SA time).`
+    : 'The date of this tender list is not available.';
   const anyUnchecked = items.some(i => i.verdict === 'unchecked');
   const note = 'Requirements not read yet: open the tender in TenderAgent and press Analyze to read its document. This list is a first pass from the public feed, so check every requirement against the tender document.';
   const head = `${items.length} open tender${items.length === 1 ? '' : 's'} matched against your saved profile`;
@@ -142,6 +146,7 @@ export async function sendDigests(opts: {
   recipients: DigestRecipient[];
   sender: EmailSender;
   feedUpdatedAt: Date | string | null;
+  feedStale?: boolean;
   appUrl: string;
   allowlist?: string[];
 }): Promise<DigestRun> {
@@ -150,7 +155,7 @@ export async function sendDigests(opts: {
   for (const r of opts.recipients) {
     if (!r.optedIn) { run.skipped.push({ email: r.email, reason: 'not_opted_in' }); continue; }
     if (allow && !allow.has(r.email.trim().toLowerCase())) { run.skipped.push({ email: r.email, reason: 'not_allowed' }); continue; }
-    const mail = buildDigestEmail({ to: r.email, items: r.items, feedUpdatedAt: opts.feedUpdatedAt, unsubscribeUrl: r.unsubscribeUrl, appUrl: opts.appUrl });
+    const mail = buildDigestEmail({ to: r.email, items: r.items, feedUpdatedAt: opts.feedUpdatedAt, feedStale: opts.feedStale, unsubscribeUrl: r.unsubscribeUrl, appUrl: opts.appUrl });
     if (!mail) { run.skipped.push({ email: r.email, reason: 'nothing_to_send' }); continue; }
     const res = await opts.sender.send(mail);
     if (res.ok) run.sent.push(r.email); else run.skipped.push({ email: r.email, reason: 'send_failed' });

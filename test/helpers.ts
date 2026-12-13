@@ -82,7 +82,7 @@ app.use('/api', foundation.apiCacheHeaders);
   const feedStatus = { source: 'test', lastAttemptAt: null, lastSyncedAt: new Date().toISOString(), lastError: null, warning: null, openCount: 0 };
   registerTenderFeedRoutes(app, { foundation, store: tenderStore, status: feedStatus as any, archive: foundation.repos.tenderArchive });
   const mailSender = new LogEmailSender();
-  const morningDeps = { foundation, store: tenderStore, status: feedStatus, sender: mailSender, appUrl: 'https://app.test', deliveryEnabled: true };
+  const morningDeps = { foundation, store: tenderStore, status: feedStatus, sender: mailSender, appUrl: 'https://app.test', deliveryEnabled: true, archive: foundation.repos.tenderArchive };
   registerMorningEmailRoutes(app, morningDeps);
 
   const server = await new Promise<Server>((resolve) => {

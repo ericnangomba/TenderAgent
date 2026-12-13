@@ -16,6 +16,7 @@ import type { FeedStatus } from './ocdsSync';
 import { profileForClient } from './fieldCrypto';
 import { buildMorningShortlist } from './morningShortlist';
 import { sendDigests, type DigestRecipient } from './shortlistEmail';
+import type { TenderArchiveStore } from './tenderArchive';
 import { entitlementStatus } from './entitlement';
 import { getPlan } from './config';
 
@@ -61,6 +62,8 @@ export interface MorningEmailDeps {
   deliveryEnabled: boolean;
   /** Test sends: when set, only these addresses can receive mail. */
   allowlist?: string[];
+  /** Tenders a sync already stored: the list to send from when the live feed is stale. */
+  archive?: TenderArchiveStore;
 }
 
 /**
@@ -80,19 +83,120 @@ const onAllowlist = (deps: { allowlist?: string[] }, email: string) =>
 
 export const MAX_FEED_AGE_MS = 30 * 60 * 60 * 1000;
 
+/**
+ * The tenders this run can rank, and where they came from.
+ *
+ * The live feed is preferred. When it has not synced for MAX_FEED_AGE_MS (a
+ * Treasury outage, a restart mid-outage) the tenders a previous sync stored are
+ * used instead, and the email says which date that list is from. Nothing is
+ * invented: no stored list means no email, and the operator is told.
+ */
+export async function tenderSource(
+  deps: MorningEmailDeps,
+  now: Date,
+): Promise<{ tenders: any[]; asOf: string | null; stale: boolean }> {
+  const inStore = Array.from(deps.store.values());
+  const synced = deps.status.lastSyncedAt ? new Date(deps.status.lastSyncedAt) : null;
+  const fresh = !!synced && !Number.isNaN(synced.getTime()) && now.getTime() - synced.getTime() <= MAX_FEED_AGE_MS;
+  if (fresh && inStore.length) return { tenders: inStore, asOf: deps.status.lastSyncedAt, stale: false };
+
+  let archived: any[] = [];
+  let storedAt: string | null = null;
+  if (deps.archive) {
+    try {
+      archived = await deps.archive.readAll();
+      storedAt = await deps.archive.lastStoredAt();
+    } catch (err: any) {
+      console.error(`[morning-email] could not read the stored tender list: ${String(err?.message || err)}`);
+      archived = [];
+    }
+  }
+  const tenders = archived.length ? archived : inStore;
+  return { tenders, asOf: deps.status.lastSyncedAt || storedAt, stale: true };
+}
+
+/** The operator's own addresses: the accounts in ADMIN_USER_IDS. */
+export async function operatorEmails(foundation: Foundation): Promise<string[]> {
+  const ids = foundation.config.adminUserIds || [];
+  const out: string[] = [];
+  for (const id of ids) {
+    const user = await foundation.repos.users.getById(id).catch(() => null);
+    if (user?.email) out.push(user.email);
+  }
+  return out;
+}
+
+/**
+ * Tell the operator the morning email did not go out. Silence is what let this
+ * fail for eight days, so every skip and every empty run reaches him.
+ */
+export async function alertOperator(
+  deps: MorningEmailDeps,
+  alert: { reason: string; detail: string },
+  now: Date = new Date(),
+): Promise<boolean> {
+  console.error(`[morning-email] not sent (${alert.reason}): ${alert.detail}`);
+  const to = await operatorEmails(deps.foundation);
+  if (!to.length) {
+    console.error('[morning-email] no operator address to alert (ADMIN_USER_IDS has no user with an email); nobody was told.');
+    return false;
+  }
+  if (!deps.deliveryEnabled) {
+    console.error(`[morning-email] delivery is off, so the alert to ${to.join(', ')} could not be sent either.`);
+    return false;
+  }
+  const subject = `TenderAgent: the morning email did not go out (${alert.reason})`;
+  const text = [
+    "TenderAgent's 06:00 morning email did not go out today.",
+    '',
+    `Reason: ${alert.reason}`,
+    alert.detail,
+    '',
+    `When: ${now.toISOString()}`,
+    '',
+    'Clients who opted in got nothing. Check the TenderAgent container logs and the Coolify deployment.',
+  ].join('\n');
+  let told = false;
+  for (const email of to) {
+    const res = await deps.sender.send({ to: email, subject, text }).catch((err: any) => ({ ok: false, error: String(err?.message || err) }));
+    if (res.ok) told = true;
+    else console.error(`[morning-email] alert to ${email} failed: ${res.error || 'unknown'}`);
+  }
+  return told;
+}
+
 export async function runMorningDigest(deps: MorningEmailDeps, now: Date = new Date()) {
-  const { foundation, store, status } = deps;
+  const { foundation, status } = deps;
   const repo = foundation.repos.profiles;
   const key = foundation.config.profileFieldKey;
-  if (!deps.deliveryEnabled) return { ran: false as const, reason: 'delivery_off' };
-  if (!key) return { ran: false as const, reason: 'no_unsubscribe_key' };
-  if (!repo.listMorningEmailOptIns) return { ran: false as const, reason: 'driver_cannot_list' };
-  const synced = status.lastSyncedAt ? new Date(status.lastSyncedAt) : null;
-  if (!synced || now.getTime() - synced.getTime() > MAX_FEED_AGE_MS) return { ran: false as const, reason: 'feed_stale' };
+  if (!deps.deliveryEnabled) {
+    // No provider, or sending switched off: there is no way to tell anyone by
+    // email, so this is logged as loudly as it can be and nothing else happens.
+    console.log('[morning-email] not sent: delivery is switched off (MORNING_EMAIL_ENABLED or the provider).');
+    return { ran: false as const, reason: 'delivery_off' };
+  }
+  if (!key) {
+    await alertOperator(deps, { reason: 'no_unsubscribe_key', detail: 'PROFILE_FIELD_KEY is not set, so the unsubscribe link cannot be signed and no digest is built.' }, now);
+    return { ran: false as const, reason: 'no_unsubscribe_key' };
+  }
+  if (!repo.listMorningEmailOptIns) {
+    await alertOperator(deps, { reason: 'driver_cannot_list', detail: 'This store driver cannot list the accounts that opted in, so nobody could be found.' }, now);
+    return { ran: false as const, reason: 'driver_cannot_list' };
+  }
+
+  // A stale feed is no longer a reason to send nothing: use the list a sync
+  // already stored, and say which date it is from in the email.
+  const { tenders, asOf, stale } = await tenderSource(deps, now);
+  if (!tenders.length) {
+    await alertOperator(deps, {
+      reason: 'no_tenders',
+      detail: `There is no tender list to send: the live feed has not answered${asOf ? ` since ${asOf}` : ' at all'}, and nothing has been stored yet.`,
+    }, now);
+    return { ran: false as const, reason: 'no_tenders' };
+  }
 
   const today = dayKey(now);
   const rows = await repo.listMorningEmailOptIns();
-  const tenders = Array.from(store.values());
   const recipients: (DigestRecipient & { tenantId: string })[] = [];
   let notPaid = 0;
   for (const row of rows) {
@@ -111,13 +215,26 @@ export async function runMorningDigest(deps: MorningEmailDeps, now: Date = new D
       unsubscribeUrl: `${deps.appUrl}/api/unsubscribe?t=${makeUnsubscribeToken(key, row.tenantId)}`,
     });
   }
-  const run = await sendDigests({ recipients, sender: deps.sender, feedUpdatedAt: status.lastSyncedAt, appUrl: deps.appUrl, allowlist: deps.allowlist });
+  const run = await sendDigests({ recipients, sender: deps.sender, feedUpdatedAt: asOf, feedStale: stale, appUrl: deps.appUrl, allowlist: deps.allowlist });
   for (const r of recipients.filter(r => run.sent.includes(r.email))) {
     const cur = await repo.get(r.tenantId);
     if (!cur || !(cur.profile as any).morningEmail?.optedIn) continue;
     await repo.put({ tenantId: r.tenantId, profile: { ...cur.profile, morningEmail: { ...(cur.profile as any).morningEmail, lastSentDay: today } }, updatedAt: cur.updatedAt });
   }
-  return { ran: true as const, sent: run.sent.length, skipped: run.skipped.length, notPaid };
+
+  const nothingToSend = run.skipped.filter(s => s.reason === 'nothing_to_send').length;
+  const notAllowed = run.skipped.filter(s => s.reason === 'not_allowed').length;
+  const sendFailed = run.skipped.filter(s => s.reason === 'send_failed').length;
+  console.log(`[morning-email] list from ${asOf || 'unknown'}${stale ? ' (live feed stale)' : ''}: sent ${run.sent.length} of ${recipients.length} due (nothing to send: ${nothingToSend}, not allowed: ${notAllowed}, send failed: ${sendFailed}), not paid: ${notPaid}`);
+
+  if (!run.sent.length) {
+    await alertOperator(deps, {
+      reason: 'nothing_sent',
+      detail: `${recipients.length} opted-in account${recipients.length === 1 ? ' was' : 's were'} due, and none received an email. Nothing to send: ${nothingToSend}, not allowed: ${notAllowed}, send failed: ${sendFailed}, not paid: ${notPaid}. List from ${asOf || 'unknown'}${stale ? ', live feed stale' : ''}.`,
+    }, now);
+  }
+
+  return { ran: true as const, sent: run.sent.length, skipped: run.skipped.length, notPaid, stale, asOf };
 }
 
 /** Next 06:00 SAST (04:00 UTC; South Africa has no daylight saving). */

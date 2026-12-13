@@ -27,6 +27,8 @@ export interface TenderArchiveStore {
   readAll(): Promise<ArchivedTender[]>;
   /** Insert or refresh these tenders. Returns how many were written. */
   upsert(records: any[]): Promise<number>;
+  /** When the newest stored tender was last seen in a successful sync, or null. */
+  lastStoredAt(): Promise<string | null>;
 }
 
 /** Keep a tender this long after it closes, so the list still carries history. */
@@ -44,6 +46,7 @@ export function usableArchivedTender(record: any): record is ArchivedTender {
 
 export function createMemoryTenderArchive(): TenderArchiveStore {
   const rows = new Map<string, ArchivedTender>();
+  let storedAt: string | null = null;
   return {
     async readAll() { return Array.from(rows.values()); },
     async upsert(records) {
@@ -53,8 +56,10 @@ export function createMemoryTenderArchive(): TenderArchiveStore {
         rows.set(record.referenceNumber, record);
         written += 1;
       }
+      if (written) storedAt = new Date().toISOString();
       return written;
     },
+    async lastStoredAt() { return storedAt; },
   };
 }
 
@@ -114,6 +119,14 @@ export function createPostgresTenderArchive(pool: PoolLike): TenderArchiveStore 
       const cutoff = new Date(Date.now() - ARCHIVE_RETENTION_DAYS * 24 * 60 * 60 * 1000);
       await pool.query('DELETE FROM foundation_tenders WHERE closing_at < $1', [cutoff]);
       return written;
+    },
+    async lastStoredAt() {
+      await ensureTable();
+      const { rows } = await pool.query('SELECT max(last_seen_at) AS seen FROM foundation_tenders');
+      const seen = rows[0]?.seen;
+      if (!seen) return null;
+      const at = seen instanceof Date ? seen : new Date(seen);
+      return Number.isNaN(at.getTime()) ? null : at.toISOString();
     },
   };
 }

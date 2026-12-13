@@ -56,6 +56,8 @@ test('digest run: only opted-in, allowlist respected, once per day, stale feed s
   const a = await signup(t.baseUrl, 'eric-test@test.example');
   const b = await signup(t.baseUrl, 'other-user@test.example');
   const c = await signup(t.baseUrl, 'not-opted@test.example');
+  const staleUser = await signup(t.baseUrl, 'stale-send@test.example');
+  await api('/api/morning-email', staleUser.cookie, 'POST', { optedIn: true });
   await api('/api/morning-email', a.cookie, 'POST', { optedIn: true });
   await api('/api/morning-email', b.cookie, 'POST', { optedIn: true });
   const future = new Date(Date.now() + 5 * 86400_000).toISOString();
@@ -65,8 +67,11 @@ test('digest run: only opted-in, allowlist respected, once per day, stale feed s
   const off = await runMorningDigest({ ...deps, deliveryEnabled: false });
   assert.equal(off.ran, false);
   assert.equal(t.mailSender.outbox.length, 0);
-  const stale = await runMorningDigest({ ...deps, status: { ...deps.status, lastSyncedAt: new Date(Date.now() - 40 * 3600_000).toISOString() } });
-  assert.equal((stale as any).reason, 'feed_stale');
+  const stale = await runMorningDigest({ ...deps, allowlist: ['stale-send@test.example'], status: { ...deps.status, lastSyncedAt: new Date(Date.now() - 40 * 3600_000).toISOString() } });
+  assert.equal((stale as any).ran, true, 'a stale feed no longer bails');
+  assert.equal((stale as any).stale, true);
+  assert.deepEqual(t.mailSender.outbox.map(m => m.to), ['stale-send@test.example'], 'the stored list is sent, with the operator told it is stale');
+  t.mailSender.outbox.length = 0;
   const r1: any = await runMorningDigest(deps);
   assert.equal(r1.ran, true);
   assert.deepEqual(t.mailSender.outbox.map(m => m.to), ['eric-test@test.example']);

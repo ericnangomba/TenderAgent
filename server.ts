@@ -467,6 +467,9 @@ registerTenderFeedRoutes(app, { foundation, store: inMemoryTenderStore, status: 
 const morningSender: EmailSender = emailSender;
 const morningDeps = {
   foundation, store: inMemoryTenderStore, status: feedStatus, sender: morningSender,
+  // The stored list is what the email sends from when the live feed is stale,
+  // so a Treasury outage no longer means silence for every client.
+  archive: tenderArchive,
   appUrl: (foundation.config.publicOrigin || '').replace(/\/$/, ''),
   deliveryEnabled: !(morningSender instanceof LogEmailSender) && process.env.MORNING_EMAIL_ENABLED === 'true' && !!foundation.config.publicOrigin,
   allowlist: (process.env.MORNING_EMAIL_ALLOWLIST || '').split(',').map(a => a.trim()).filter(Boolean),
