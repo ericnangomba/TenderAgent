@@ -324,8 +324,26 @@ export async function refreshOcdsFeed(
     }
     const { records, failedPages } = result;
     status.source = sourceLabel;
+    // A tender's requirements were read out of its own document, not out of this
+    // pull: keep them when the list is replaced, or every hourly sync would
+    // erase what an analysis found.
+    const carried = new Map<string, any>();
+    for (const [key, record] of store.entries()) {
+      if (!key.startsWith(OCDS_KEY_PREFIX)) continue;
+      if (!record?.requirementsReadAt || !record?.extractedComplianceChecklist) continue;
+      if (typeof record?.referenceNumber !== 'string') continue;
+      carried.set(record.referenceNumber, {
+        extractedComplianceChecklist: record.extractedComplianceChecklist,
+        ...(record.cidbGradingRequired ? { cidbGradingRequired: record.cidbGradingRequired } : {}),
+        requirementsReadAt: record.requirementsReadAt,
+        requirementsKnown: true,
+      });
+    }
     for (const key of Array.from(store.keys())) if (key.startsWith(OCDS_KEY_PREFIX)) store.delete(key);
-    for (const r of records) store.set(OCDS_KEY_PREFIX + r.referenceNumber, r);
+    for (const r of records) {
+      const keep = carried.get(r.referenceNumber);
+      store.set(OCDS_KEY_PREFIX + r.referenceNumber, keep ? { ...r, ...keep } : r);
+    }
     status.openCount = records.length;
     status.lastSyncedAt = now.toISOString();
     status.lastError = null;

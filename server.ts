@@ -10,6 +10,7 @@ import { encryptProfileFields, decryptProfileFields, fieldEncryptionEnabled, pro
 import { createFeedStatus, refreshOcdsFeed, OCDS_KEY_PREFIX } from './src/lib/server/ocdsSync';
 import { restoreFeedSnapshot, saveFeedSnapshot } from './src/lib/server/feedSnapshot';
 import { archiveTenders } from './src/lib/server/tenderArchive';
+import { recordTenderRequirements } from './src/lib/server/tenderRequirements';
 import { extractTextFromPdf, isRawPdfString, parseRawPdfString } from './src/lib/services/documentParser';
 import { detectLocalModels } from './src/lib/services/localModelDetector';
 import { registerTenderFeedRoutes } from './src/lib/server/tenderFeed';
@@ -634,13 +635,23 @@ app.post('/api/analyze', heavyOpLimiter, async (req: Request, res: Response) => 
     }
 
 
+    // An analysis that read a feed tender's document leaves what it found on the
+    // tender itself, so every tenant's shortlist can judge it instead of saying
+    // "not checked". Signed in only: an anonymous demo run must never change the
+    // shared list.
+    let tenderUpdated = false;
+    if (req.auth) {
+      tenderUpdated = await recordTenderRequirements(inMemoryTenderStore, tenderArchive, ref, result.record, new Date());
+    }
+
     res.json({
       success: true,
       tender: result.record,
       traceLogs: result.traceLogs,
       spans: result.spans,
       skeleton: result.skeleton,
-      usedModel: result.usedModel
+      usedModel: result.usedModel,
+      tenderUpdated
     });
   } catch (error: any) {
     console.error('[API /api/analyze Error]:', error);
