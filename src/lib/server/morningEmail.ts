@@ -15,6 +15,7 @@ import type { EmailSender } from './email/sender';
 import type { FeedStatus } from './ocdsSync';
 import { profileForClient } from './fieldCrypto';
 import { buildMorningShortlist } from './morningShortlist';
+import { tenderForTenant } from './tenderRequirements';
 import { sendDigests, type DigestRecipient } from './shortlistEmail';
 import type { TenderArchiveStore } from './tenderArchive';
 import { entitlementStatus } from './entitlement';
@@ -206,7 +207,11 @@ export async function runMorningDigest(deps: MorningEmailDeps, now: Date = new D
     // one exemption; once it is removed, free accounts never get this email.
     if (!onAllowlist(deps, me.email) && !(await isPayingAccount(foundation, row.tenantId, now))) { notPaid++; continue; }
     const profile = profileForClient(key, row.profile);
-    const visible = tenders.filter((t: any) => !t.tenantId || t.tenantId === row.tenantId);
+    // Each recipient is ranked with their own reading of a tender, never with
+    // a reading another account made.
+    const visible = tenders
+      .filter((t: any) => !t.tenantId || t.tenantId === row.tenantId)
+      .map((t: any) => tenderForTenant(t, row.tenantId));
     recipients.push({
       tenantId: row.tenantId,
       email: me.email,

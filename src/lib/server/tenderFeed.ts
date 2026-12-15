@@ -21,6 +21,7 @@ import type { Foundation } from './foundation';
 import { createFeedStatus, type FeedStatus } from './ocdsSync';
 import { profileForClient } from './fieldCrypto';
 import { buildMorningShortlist } from './morningShortlist';
+import { tenderForTenant } from './tenderRequirements';
 
 import { readTenderDocuments, type TenderDocumentResult, type PortalDoc } from './portalDocument';
 import type { TenderArchiveStore } from './tenderArchive';
@@ -166,6 +167,9 @@ export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): vo
     tenders = req.auth
       ? tenders.filter((t: any) => !t.tenantId || t.tenantId === req.auth!.tenantId)
       : tenders.filter((t: any) => !t.tenantId);
+    // A reading an account made of a tender is theirs alone: show each caller
+    // only their own, and never the map that holds everyone's.
+    tenders = tenders.map((t: any) => tenderForTenant(t, req.auth?.tenantId));
     res.json({ success: true, count: tenders.length, tenders, status });
   });
 
@@ -177,7 +181,9 @@ export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): vo
   app.get('/api/shortlist', foundation.requireAuth, async (req: Request, res: Response) => {
     const stored = await foundation.repos.profiles.get(req.auth!.tenantId);
     const profile = stored ? profileForClient(foundation.config.profileFieldKey, stored.profile) : {};
-    const tenders = await knownTenders(req.auth!.tenantId);
+    // Ranked with the caller's own reading of each tender. Another account's
+    // analysis must never change this list.
+    const tenders = (await knownTenders(req.auth!.tenantId)).map((t: any) => tenderForTenant(t, req.auth!.tenantId));
     const docCounts = new Map<string, number>();
     for (const t of tenders as any[]) docCounts.set(t.referenceNumber, Array.isArray(t.documents) ? t.documents.length : 0);
     const items = buildMorningShortlist(tenders, profile as any, new Date()).map(i => ({ ...i, documentCount: docCounts.get(i.referenceNumber) || 0 }));

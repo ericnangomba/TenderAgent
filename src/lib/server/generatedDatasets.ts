@@ -2,6 +2,7 @@
 import type { Express, Request, Response } from 'express';
 import type { Foundation } from './foundation';
 import type { IFineTuningDataset } from '../types/tender';
+import { tenderForTenant } from './tenderRequirements';
 
 export function registerGeneratedDatasetRoute(app: Express, deps: {
   foundation: Foundation; store: Map<string, any>; datasets: IFineTuningDataset[];
@@ -12,7 +13,8 @@ app.post('/api/finetune/datasets/generate-from-tenders', foundation.requireAdmin
   try {
     // Only this tenant's own records plus the public sample feed.
     const tenders = Array.from(store.values())
-      .filter((t: any) => !t.tenantId || t.tenantId === req.auth!.tenantId);
+      .filter((t: any) => !t.tenantId || t.tenantId === req.auth!.tenantId)
+      .map((t: any) => tenderForTenant(t, req.auth!.tenantId));
     const generatedExamples = tenders.map((t, idx) => ({
       id: `gen-ex-${idx + 1}-${Date.now().toString().slice(-4)}`,
       domain: (t.province?.includes('Western Cape') ? 'Western Cape SCM' : (t.cidbGradingRequired ? 'CIDB Act' : 'PPPFA 2022')) as any,

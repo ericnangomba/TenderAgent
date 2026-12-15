@@ -10,7 +10,7 @@ import { encryptProfileFields, decryptProfileFields, fieldEncryptionEnabled, pro
 import { createFeedStatus, refreshOcdsFeed, OCDS_KEY_PREFIX } from './src/lib/server/ocdsSync';
 import { restoreFeedSnapshot, saveFeedSnapshot } from './src/lib/server/feedSnapshot';
 import { archiveTenders } from './src/lib/server/tenderArchive';
-import { recordTenderRequirements } from './src/lib/server/tenderRequirements';
+import { recordTenderRequirements, forgetTenantReadings } from './src/lib/server/tenderRequirements';
 import { extractTextFromPdf, isRawPdfString, parseRawPdfString } from './src/lib/services/documentParser';
 import { detectLocalModels } from './src/lib/services/localModelDetector';
 import { registerTenderFeedRoutes } from './src/lib/server/tenderFeed';
@@ -52,9 +52,22 @@ try {
 }
 const foundation = createFoundation({ config: foundationConfig, repos: await createStoreRepos(foundationConfig),
   emailSender,
-  eraseEphemeral: (tenantId) => eraseTenantEphemeral(tenantId, {
-    tenders: inMemoryTenderStore, datasets: inMemoryDatasets, jobs: inMemoryJobs, timers: simulatedJobTimers,
-  }),
+  eraseEphemeral: (tenantId) => {
+    eraseTenantEphemeral(tenantId, {
+      tenders: inMemoryTenderStore, datasets: inMemoryDatasets, jobs: inMemoryJobs, timers: simulatedJobTimers,
+    });
+    // A reading an analysis made is kept under the account's own id on the
+    // shared tender record, so it goes with the account. Best effort: the
+    // account is already erased and a failure here must not undo that.
+    void forgetTenantReadings(inMemoryTenderStore, tenderArchive, tenantId)
+      .then(async (n) => {
+        if (n) console.log(`[tender-feed] removed ${n} stored requirement reading(s) for an erased account`);
+        // The snapshot is rewritten from the cleaned list, so the reading does
+        // not sit in the last good copy until the next hourly sync.
+        await saveFeedSnapshot(feedSnapshot, feedStatus, inMemoryTenderStore);
+      })
+      .catch((err: any) => console.error(`[tender-feed] could not remove an erased account's readings: ${String(err?.message || err)}`));
+  },
 });
 
 // Explicit deployment approval only. Validate stored account bindings and grant
@@ -641,7 +654,7 @@ app.post('/api/analyze', heavyOpLimiter, async (req: Request, res: Response) => 
     // shared list.
     let tenderUpdated = false;
     if (req.auth) {
-      tenderUpdated = await recordTenderRequirements(inMemoryTenderStore, tenderArchive, ref, result.record, new Date());
+      tenderUpdated = await recordTenderRequirements(inMemoryTenderStore, tenderArchive, ref, req.auth.tenantId, result.record, new Date());
     }
 
     res.json({

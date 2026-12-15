@@ -7,6 +7,8 @@
  * the UI says so. A failed pull keeps the previous records and records the
  * error; it never fills the feed with placeholders.
  */
+import { sanitizeReadings } from './tenderRequirements';
+
 export const OCDS_BASE = 'https://ocds-api.etenders.gov.za/api/OCDSReleases';
 export const OCDS_SOURCE_LABEL = 'National Treasury eTenders open data (ocds-api.etenders.gov.za)';
 export const PORTAL_SOURCE_LABEL = 'National Treasury eTenders portal (etenders.gov.za)';
@@ -326,18 +328,15 @@ export async function refreshOcdsFeed(
     status.source = sourceLabel;
     // A tender's requirements were read out of its own document, not out of this
     // pull: keep them when the list is replaced, or every hourly sync would
-    // erase what an analysis found.
+    // erase what an analysis found. They stay keyed by the account that read
+    // them, so carrying them over cannot widen who sees them.
     const carried = new Map<string, any>();
     for (const [key, record] of store.entries()) {
       if (!key.startsWith(OCDS_KEY_PREFIX)) continue;
-      if (!record?.requirementsReadAt || !record?.extractedComplianceChecklist) continue;
       if (typeof record?.referenceNumber !== 'string') continue;
-      carried.set(record.referenceNumber, {
-        extractedComplianceChecklist: record.extractedComplianceChecklist,
-        ...(record.cidbGradingRequired ? { cidbGradingRequired: record.cidbGradingRequired } : {}),
-        requirementsReadAt: record.requirementsReadAt,
-        requirementsKnown: true,
-      });
+      const readings = sanitizeReadings(record.requirementsByTenant);
+      if (!readings) continue;
+      carried.set(record.referenceNumber, { requirementsByTenant: readings });
     }
     for (const key of Array.from(store.keys())) if (key.startsWith(OCDS_KEY_PREFIX)) store.delete(key);
     for (const r of records) {

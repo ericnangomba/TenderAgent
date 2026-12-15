@@ -29,6 +29,13 @@ export interface TenderArchiveStore {
   upsert(records: any[]): Promise<number>;
   /** When the newest stored tender was last seen in a successful sync, or null. */
   lastStoredAt(): Promise<string | null>;
+  /**
+   * Drop one account's stored requirement readings from every tender it read.
+   * Called only after an account is erased: the reading is derived from a public
+   * document, but it is kept under the account's own id, so it goes with them.
+   * Returns how many tender records changed.
+   */
+  removeTenantReadings(tenantId: string): Promise<number>;
 }
 
 /** Keep a tender this long after it closes, so the list still carries history. */
@@ -60,6 +67,21 @@ export function createMemoryTenderArchive(): TenderArchiveStore {
       return written;
     },
     async lastStoredAt() { return storedAt; },
+    async removeTenantReadings(tenantId) {
+      let changed = 0;
+      for (const [ref, row] of rows) {
+        const readings = row?.requirementsByTenant;
+        if (!readings || typeof readings !== 'object' || !(tenantId in readings)) continue;
+        const next = { ...readings };
+        delete next[tenantId];
+        const updated: any = { ...row };
+        if (Object.keys(next).length) updated.requirementsByTenant = next;
+        else delete updated.requirementsByTenant;
+        rows.set(ref, updated);
+        changed += 1;
+      }
+      return changed;
+    },
   };
 }
 
@@ -119,6 +141,24 @@ export function createPostgresTenderArchive(pool: PoolLike): TenderArchiveStore 
       const cutoff = new Date(Date.now() - ARCHIVE_RETENTION_DAYS * 24 * 60 * 60 * 1000);
       await pool.query('DELETE FROM foundation_tenders WHERE closing_at < $1', [cutoff]);
       return written;
+    },
+    async removeTenantReadings(tenantId) {
+      await ensureTable();
+      const { rows } = await pool.query('SELECT reference_number, payload FROM foundation_tenders', []);
+      let changed = 0;
+      for (const row of rows) {
+        const payload = typeof row.payload === 'string' ? safeParse(row.payload) : row.payload;
+        const readings = payload?.requirementsByTenant;
+        if (!readings || typeof readings !== 'object' || !(tenantId in readings)) continue;
+        const next = { ...readings };
+        delete next[tenantId];
+        const updated: any = { ...payload };
+        if (Object.keys(next).length) updated.requirementsByTenant = next;
+        else delete updated.requirementsByTenant;
+        await pool.query('UPDATE foundation_tenders SET payload = $2::jsonb WHERE reference_number = $1', [row.reference_number, JSON.stringify(updated)]);
+        changed += 1;
+      }
+      return changed;
     },
     async lastStoredAt() {
       await ensureTable();

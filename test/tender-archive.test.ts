@@ -127,3 +127,28 @@ test('an empty archive leaves the feed honestly empty rather than invented', asy
     await stopTestApp(t);
   }
 });
+
+test('the stored list can drop one account\'s readings and leave everyone else\'s', async () => {
+  const reading = (at: string) => ({ extractedComplianceChecklist: { csdRequired: true }, requirementsReadAt: at });
+  const db = newDb();
+  const pool: any = new (db.adapters.createPg().Pool)();
+  const archive = createPostgresTenderArchive(pool);
+  await archive.upsert([
+    record('P1', '2026-12-20T10:00:00Z', { requirementsByTenant: { 'tenant-a': reading('2026-12-15T10:00:00Z'), 'tenant-b': reading('2026-12-15T11:00:00Z') } }),
+    record('P2', '2026-12-18T10:00:00Z', { requirementsByTenant: { 'tenant-a': reading('2026-12-15T12:00:00Z') } }),
+    record('P3', '2026-12-19T10:00:00Z'),
+  ]);
+
+  assert.equal(await archive.removeTenantReadings('tenant-a'), 2);
+
+  const rows = await archive.readAll();
+  const p1: any = rows.find(r => r.referenceNumber === 'P1');
+  const p2: any = rows.find(r => r.referenceNumber === 'P2');
+  const p3: any = rows.find(r => r.referenceNumber === 'P3');
+  assert.equal(p1.requirementsByTenant['tenant-a'], undefined);
+  assert.ok(p1.requirementsByTenant['tenant-b'], "another account's reading is untouched");
+  assert.equal(p2.requirementsByTenant, undefined, 'the last reading going leaves no empty map behind');
+  assert.equal(p3.requirementsByTenant, undefined);
+  assert.equal(p1.title, 'Tender P1', 'the tender itself is not disturbed');
+  assert.equal(await archive.removeTenantReadings('tenant-a'), 0, 'nothing left to remove is not an error');
+});
