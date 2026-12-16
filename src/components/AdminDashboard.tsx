@@ -1,5 +1,6 @@
 import { BetaPanel } from './BetaPanel';
 import { PaidClients } from './PaidClients';
+import { AnalysisAllowance } from './AnalysisAllowance';
 import React, { useEffect, useState } from 'react';
 import { Activity, Building2, Users, CreditCard, Gauge, Server } from 'lucide-react';
 
@@ -81,6 +82,8 @@ export const AdminDashboard: React.FC<{ onOpenAccount?: () => void }> = ({ onOpe
       )}
 
       <PaidClients />
+
+      <AnalysisAllowance />
 
       <BetaPanel />
 
