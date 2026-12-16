@@ -12,7 +12,9 @@ interface ShortlistItem {
   closingDate: string | null;
   daysToClose: number;
   estimatedBudget: string;
-  verdict: 'ready' | 'review' | 'close' | 'unchecked' | 'gaps';
+  verdict: 'ready' | 'close' | 'unchecked' | 'gaps';
+  /** Every profile check met, but something only a person can settle is open. */
+  manualReview?: boolean;
   score: number;
   metCount: number;
   gapCount: number;
@@ -30,12 +32,13 @@ interface MorningShortlistProps {
 
 const VERDICT_STYLE: Record<ShortlistItem['verdict'], { label: string; classes: string; Icon: any }> = {
   ready: { label: 'Ready', classes: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800', Icon: CheckCircle2 },
-  // Amber, with the action named: a known unresolved mandatory check is never green.
-  review: { label: 'Manual review', classes: 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800', Icon: AlertTriangle },
   close: { label: 'Close', classes: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800', Icon: AlertTriangle },
   unchecked: { label: 'Not checked', classes: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700', Icon: AlertTriangle },
   gaps: { label: 'Gaps', classes: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800', Icon: XCircle }
 };
+
+/** Amber, with the action named: an unresolved mandatory check is never green. */
+const MANUAL_REVIEW_STYLE = { label: 'Manual review', classes: 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800', Icon: AlertTriangle };
 
 export const MorningShortlist: React.FC<MorningShortlistProps> = ({ signedIn, onSelectTenderForAnalysis, isDarkMode = false }) => {
   const [items, setItems] = useState<ShortlistItem[]>([]);
@@ -102,7 +105,11 @@ export const MorningShortlist: React.FC<MorningShortlistProps> = ({ signedIn, on
 
       <div className="space-y-3">
         {top.map(item => {
-          const { label, classes, Icon } = VERDICT_STYLE[item.verdict] || VERDICT_STYLE.unchecked;
+          const style = VERDICT_STYLE[item.verdict] || VERDICT_STYLE.unchecked;
+          const manual = item.manualReview === true;
+          const label = manual ? MANUAL_REVIEW_STYLE.label : style.label;
+          const classes = manual ? MANUAL_REVIEW_STYLE.classes : style.classes;
+          const Icon = manual ? MANUAL_REVIEW_STYLE.Icon : style.Icon;
           const review = item.review || [];
           return (
             <div key={item.referenceNumber || item.title} className={`border rounded-lg p-3 ${isDarkMode ? 'border-slate-800 bg-slate-950/40' : 'border-slate-200 bg-slate-50/60'}`}>

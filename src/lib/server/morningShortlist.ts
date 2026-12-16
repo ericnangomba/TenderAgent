@@ -50,13 +50,13 @@ export interface ShortlistProfile {
 
 /**
  * 'unchecked': the feed does not carry this tender's requirements, so no verdict is claimed.
- * 'review': every check the profile can settle is met, but something only a
- * person can settle is still open (a compulsory briefing, a subcontracting
- * condition, a CIDB grading the app could not read). It is never a green
- * result: the tender is not ready until someone confirms those against the
- * tender document.
+ *
+ * The enum is kept as it was on purpose: a manual review is an added flag
+ * (`manualReview` + `review`), not a new value, so an older page reading this
+ * API still renders a plain amber "Close" instead of crashing on a value it
+ * does not know, and never shows green.
  */
-export type ShortlistVerdict = 'ready' | 'review' | 'close' | 'unchecked' | 'gaps';
+export type ShortlistVerdict = 'ready' | 'close' | 'unchecked' | 'gaps';
 
 export interface ShortlistItem {
   title: string;
@@ -79,6 +79,9 @@ export interface ShortlistItem {
   /** What only a person can settle before this tender is really ready. Never
    *  empty on a green result: a known unresolved mandatory check suppresses it. */
   review: string[];
+  /** True when every check the profile can settle is met, but something only a
+   *  person can settle is open. The result is never green when this is true. */
+  manualReview: boolean;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -298,7 +301,8 @@ export function rankTenderAgainstProfile(
   // A known unresolved mandatory check is never green, even when every check
   // the profile can settle is met. This is the one rule the shortlist and the
   // digest both read, because both come through this function.
-  if (verdict === 'ready' && review.length > 0) verdict = 'review';
+  const manualReview = review.length > 0 && gaps.length === 0 && requirementsKnown;
+  if (verdict === 'ready' && review.length > 0) verdict = 'close';
   if (!requirementsKnown) {
     // Never claim readiness from a requirements list we do not have.
     verdict = 'unchecked';
@@ -321,11 +325,12 @@ export function rankTenderAgainstProfile(
     gapCount: gaps.length,
     gaps,
     met,
-    review
+    review,
+    manualReview
   };
 }
 
-const VERDICT_ORDER: Record<ShortlistVerdict, number> = { ready: 0, review: 1, close: 2, unchecked: 3, gaps: 4 };
+const VERDICT_ORDER: Record<ShortlistVerdict, number> = { ready: 0, close: 1, unchecked: 2, gaps: 3 };
 
 export function buildMorningShortlist(
   tenders: ShortlistTender[],

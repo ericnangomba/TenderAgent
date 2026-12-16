@@ -2346,7 +2346,8 @@ function rankTenderAgainstProfile(tender, profile, now) {
   }
   score = Math.max(0, Math.min(1, score));
   let verdict = gaps.length === 0 ? "ready" : gaps.length === 1 ? "close" : "gaps";
-  if (verdict === "ready" && review.length > 0) verdict = "review";
+  const manualReview = review.length > 0 && gaps.length === 0 && requirementsKnown;
+  if (verdict === "ready" && review.length > 0) verdict = "close";
   if (!requirementsKnown) {
     verdict = "unchecked";
     gaps.push("Requirements not read yet. Use Analyze on the tender document to check CSD, SARS, B-BBEE and COIDA.");
@@ -2367,10 +2368,11 @@ function rankTenderAgainstProfile(tender, profile, now) {
     gapCount: gaps.length,
     gaps,
     met,
-    review
+    review,
+    manualReview
   };
 }
-var VERDICT_ORDER = { ready: 0, review: 1, close: 2, unchecked: 3, gaps: 4 };
+var VERDICT_ORDER = { ready: 0, close: 1, unchecked: 2, gaps: 3 };
 function buildMorningShortlist(tenders, profile, now) {
   return tenders.map((t) => rankTenderAgainstProfile(t, profile, now)).filter((x) => x !== null).sort(
     (a, b) => VERDICT_ORDER[a.verdict] - VERDICT_ORDER[b.verdict] || b.score - a.score || a.daysToClose - b.daysToClose
@@ -2848,13 +2850,11 @@ function sast(iso) {
 var left = (n) => n <= 0 ? "closes today" : n === 1 ? "1 day left" : `${n} days left`;
 var VERDICT = {
   ready: { label: "Looks ready", color: "#0f7a4d" },
-  // Not green: something only a person can settle is still open, so the email
-  // says what to check instead of implying the tender is ready.
-  review: { label: "Manual review", color: "#a15c00" },
   close: { label: "Close, a few gaps", color: "#a15c00" },
   gaps: { label: "Has gaps", color: "#b3261e" },
   unchecked: { label: "Requirements not read yet", color: "#5f6b66" }
 };
+var MANUAL_REVIEW = { label: "Manual review", color: "#a15c00" };
 var esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 function buildDigestEmail(input) {
   const items = input.items.filter((i) => i.daysToClose >= 0).slice(0, DIGEST_MAX_ITEMS);
@@ -2862,7 +2862,7 @@ function buildDigestEmail(input) {
   const updated = input.feedUpdatedAt ? new Date(input.feedUpdatedAt) : null;
   const updatedText = updated && !Number.isNaN(updated.getTime()) ? input.feedStale ? `The live tender feed is not answering. This list is the tenders stored from the last good pull on ${sast(updated.toISOString())} (SA time); only tenders still open are listed.` : `Tender feed last updated ${sast(updated.toISOString())} (SA time).` : "The date of this tender list is not available.";
   const anyUnchecked = items.some((i) => i.verdict === "unchecked");
-  const anyReview = items.some((i) => i.verdict === "review" || (i.review || []).length > 0);
+  const anyReview = items.some((i) => i.manualReview === true || (i.review || []).length > 0);
   const note = "Requirements not read yet: open the tender in TenderAgent and press Analyze to read its document. This list is a first pass from the public feed, so check every requirement against the tender document.";
   const reviewNote = "Manual review: the app read a condition only you can confirm - a compulsory briefing, a subcontracting requirement, or a CIDB grading it could not read. Confirm it against the tender document before you rely on this list.";
   const firstPass = "This list is a first pass from the public feed. Check every requirement against the tender document.";
@@ -2870,8 +2870,9 @@ function buildDigestEmail(input) {
   const rows = items.map((i) => {
     const ref = realReference(i.referenceNumber);
     const meta = [i.issuingDepartment || "Issuer not stated", ref ? `Ref ${ref}` : null].filter(Boolean);
-    const notes = i.verdict === "unchecked" ? [] : [...i.gaps, ...i.review || []].slice(0, 3);
-    return { title: tidyTitle(i.title), meta, closes: `Closes ${sast(i.closingDate)} (${left(i.daysToClose)})`, v: VERDICT[i.verdict] || VERDICT.unchecked, notes };
+    const notes = (i.verdict === "unchecked" ? [] : [...i.gaps, ...i.review || []].slice(0, 3)).map((n) => n.replace(/\.\s*$/, ""));
+    const v = i.manualReview ? MANUAL_REVIEW : VERDICT[i.verdict] || VERDICT.unchecked;
+    return { title: tidyTitle(i.title), meta, closes: `Closes ${sast(i.closingDate)} (${left(i.daysToClose)})`, v, notes };
   });
   const text = [head2, updatedText, ""];
   rows.forEach((r, n) => {

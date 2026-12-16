@@ -51,7 +51,9 @@ test('a compulsory briefing is manual review, never green, and names the action'
   const item = rank(tender({
     extractedComplianceChecklist: { csdRequired: true, sarsPinRequired: true, bbbeeRequired: true, compulsoryBriefing: true },
   }));
-  assert.equal(item.verdict, 'review');
+  assert.equal(item.manualReview, true);
+  assert.notEqual(item.verdict, 'ready');
+  assert.equal(item.verdict, 'close', 'the enum stays as it was, so an older page still renders it');
   assert.equal(item.gaps.length, 0, 'a briefing is not a profile gap');
   assert.match(item.review.join(' '), /compulsory briefing: confirm you can attend/i);
 });
@@ -60,7 +62,8 @@ test('a 30% subcontracting condition is manual review, never green', () => {
   const item = rank(tender({
     extractedComplianceChecklist: { csdRequired: true, subcontracting30Percent: true },
   }));
-  assert.equal(item.verdict, 'review');
+  assert.equal(item.manualReview, true);
+  assert.notEqual(item.verdict, 'ready');
   assert.match(item.review.join(' '), /30% subcontracting/i);
 });
 
@@ -73,14 +76,15 @@ test('every check met and nothing outstanding is still ready', () => {
 test('a stated CIDB grading the app cannot read never passes as "no requirement"', () => {
   const item = rank(tender({ cidbGradingRequired: 'Grade 7 (Civil Engineering)' }));
   assert.notEqual(item.verdict, 'ready');
-  assert.equal(item.verdict, 'review');
+  assert.equal(item.manualReview, true);
   assert.match(item.review.join(' '), /not a readable class and grade/i);
   assert.equal(item.met.some(m => /CIDB/.test(m)), false, 'an unreadable requirement is never claimed as met');
 });
 
 test('a match that only works through the PE uplift asks for confirmation', () => {
   const item = rank(tender({ cidbGradingRequired: '6CE PE' }), { ...PROFILE, cidbGrading: '5CE PE' });
-  assert.equal(item.verdict, 'review');
+  assert.equal(item.manualReview, true);
+  assert.notEqual(item.verdict, 'ready');
   assert.match(item.review.join(' '), /only on the PE uplift/i);
   assert.match(item.met.join(' '), /CIDB grading 5CE PE meets/i, 'the evidence still shows what matched');
 });
@@ -96,6 +100,7 @@ test('a real gap keeps its own verdict and still lists what to check', () => {
     extractedComplianceChecklist: { csdRequired: true, compulsoryBriefing: true },
   }), { ...PROFILE, csdNumber: '' });
   assert.equal(item.verdict, 'close');
+  assert.equal(item.manualReview, false, 'a tender with a real gap is not "manual review": it is simply not ready');
   assert.equal(item.gaps.length, 1);
   assert.match(item.review.join(' '), /compulsory briefing/i);
 });
@@ -121,5 +126,5 @@ test('the digest says Manual review with the action, and never Looks ready, for 
   assert.equal(/Looks ready/.test(html), false);
   assert.match(html, /Manual review/);
   // Both surfaces read the same item, so they cannot disagree.
-  assert.equal(items[0].verdict, 'review');
+  assert.equal(items[0].manualReview, true);
 });

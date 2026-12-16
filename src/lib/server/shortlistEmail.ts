@@ -58,13 +58,13 @@ const left = (n: number) => (n <= 0 ? 'closes today' : n === 1 ? '1 day left' : 
 
 const VERDICT: Record<ShortlistItem['verdict'], { label: string; color: string }> = {
   ready: { label: 'Looks ready', color: '#0f7a4d' },
-  // Not green: something only a person can settle is still open, so the email
-  // says what to check instead of implying the tender is ready.
-  review: { label: 'Manual review', color: '#a15c00' },
   close: { label: 'Close, a few gaps', color: '#a15c00' },
   gaps: { label: 'Has gaps', color: '#b3261e' },
   unchecked: { label: 'Requirements not read yet', color: '#5f6b66' }
 };
+
+/** A tender whose only outstanding item is something a person must confirm. */
+const MANUAL_REVIEW = { label: 'Manual review', color: '#a15c00' };
 
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c] as string));
 
@@ -88,7 +88,7 @@ export function buildDigestEmail(input: DigestInput): OutboundEmail | null {
       : `Tender feed last updated ${sast(updated.toISOString())} (SA time).`
     : 'The date of this tender list is not available.';
   const anyUnchecked = items.some(i => i.verdict === 'unchecked');
-  const anyReview = items.some(i => i.verdict === 'review' || (i.review || []).length > 0);
+  const anyReview = items.some(i => i.manualReview === true || (i.review || []).length > 0);
   const note = 'Requirements not read yet: open the tender in TenderAgent and press Analyze to read its document. This list is a first pass from the public feed, so check every requirement against the tender document.';
   const reviewNote = 'Manual review: the app read a condition only you can confirm - a compulsory briefing, a subcontracting requirement, or a CIDB grading it could not read. Confirm it against the tender document before you rely on this list.';
   const firstPass = 'This list is a first pass from the public feed. Check every requirement against the tender document.';
@@ -100,7 +100,8 @@ export function buildDigestEmail(input: DigestInput): OutboundEmail | null {
     // What to check: gaps first, then anything only a person can settle.
     // One sentence per note, joined cleanly: drop the full stop before the separator.
     const notes = (i.verdict === 'unchecked' ? [] : [...i.gaps, ...(i.review || [])].slice(0, 3)).map(n => n.replace(/\.\s*$/, ''));
-    return { title: tidyTitle(i.title), meta, closes: `Closes ${sast(i.closingDate)} (${left(i.daysToClose)})`, v: VERDICT[i.verdict] || VERDICT.unchecked, notes };
+    const v = i.manualReview ? MANUAL_REVIEW : (VERDICT[i.verdict] || VERDICT.unchecked);
+    return { title: tidyTitle(i.title), meta, closes: `Closes ${sast(i.closingDate)} (${left(i.daysToClose)})`, v, notes };
   });
 
   const text: string[] = [head, updatedText, ''];
