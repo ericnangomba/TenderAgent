@@ -618,7 +618,9 @@ app.post('/api/analyze', heavyOpLimiter, async (req: Request, res: Response) => 
       return;
     }
 
-    const ref = referenceId || `RFP-ZA-${Date.now().toString().slice(-5)}`;
+    // Never invent a reference. A generated one reads as the tender's own number and
+    // ends up in the bidder's draft; an empty value makes the draft ask for it instead.
+    const ref = typeof referenceId === 'string' ? referenceId.trim() : '';
     let profile = companyProfile || (Object.keys(userSmeProfile).length ? userSmeProfile : undefined);
     let selectedModelId: string | null = null;
     if (req.auth) {

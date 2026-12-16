@@ -379,11 +379,14 @@ export const TechnicalProposalModal: React.FC<TechnicalProposalModalProps> = ({ 
 
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <div className={label}>Priced lines (your quantities and rates)</div>
+                  <div className={label}>Priced lines (your own rates)</div>
                   <button onClick={addLine} data-testid="add-budget-line" className={`flex items-center gap-1 px-2.5 py-1.5 rounded-md text-[11px] font-semibold border whitespace-nowrap ${isDarkMode ? 'border-emerald-700 text-emerald-300 hover:bg-emerald-950' : 'border-emerald-600 text-emerald-700 hover:bg-emerald-50'}`}>
                     <Plus className="w-3.5 h-3.5" /> Add line
                   </button>
                 </div>
+                <p className={`text-[10px] ${isDarkMode ? 'text-slate-500' : 'text-slate-500'}`}>
+                  A per-month line is multiplied by the contract period above, so it has no quantity box of its own. A once-off line takes the quantity you enter.
+                </p>
                 {draft.budget.lines.length === 0 && (
                   <p className={`text-[11px] ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>No lines yet. Add one line per item in the tender's pricing schedule. The app fills in no rates.</p>
                 )}

@@ -6,6 +6,8 @@ import {
   buildTechnicalProposalDraft,
   computeBudget,
   findContractPeriod,
+  findTenderReference,
+  isPlaceholderReference,
   money,
   PROPOSAL_DISCLAIMER,
   readContractPeriod
@@ -419,4 +421,67 @@ test('exports withhold the total while a line is unpriced', () => {
   assert.match(doc, /Total:<\/strong> \[withheld until every line has a price\]/);
   assert.doesNotMatch(doc, /Total:<\/strong> R /);
   assert.doesNotMatch(doc, /R 62 100\.00|R 71 415\.00/, 'no VAT or total figure is exported');
+});
+
+test('the tender reference comes from the document, and a generated one never reaches the draft', () => {
+  const withText = buildTechnicalProposalDraft({
+    tender: { ...syntheticTender, referenceNumber: 'RFP-ZA-10024', rawTextExcerpt: 'Tender reference: SYNTH-2026-014. Bidders must submit a price schedule.' },
+    profile: confirmedProfile
+  });
+  assert.equal(withText.tender.reference, 'SYNTH-2026-014');
+  assert.match(withText.tender.referenceSource || '', /SYNTH-2026-014/);
+  assert.ok(!withText.gaps.some(g => g.id === 'reference'));
+
+  const text = buildProposalText(withText);
+  const doc = buildProposalDoc(withText);
+  assert.match(text, /TENDER: SYNTH-2026-014/);
+  assert.match(text, /from the tender's wording "Tender reference: SYNTH-2026-014"/);
+  for (const out of [text, doc, withText.sections.map(s => s.body).join('\n')]) {
+    assert.doesNotMatch(out, /RFP-ZA-10024/, 'the generated reference never reaches an export');
+    assert.doesNotMatch(out, /RFP-ZA-\d+/);
+  }
+
+  // The document states no reference: the field stays empty, a gap asks for it, and
+  // the record's generated-looking value is not printed anywhere.
+  const none = buildTechnicalProposalDraft({
+    tender: { ...syntheticTender, referenceNumber: 'RFP-ZA-10024', rawTextExcerpt: 'Bidders must submit a price schedule.' },
+    profile: confirmedProfile
+  });
+  assert.equal(none.tender.reference, '');
+  assert.ok(none.gaps.some(g => g.id === 'reference'));
+  const noneText = buildProposalText(none);
+  assert.match(noneText, /\[Tender reference - confirm from the tender document\]/);
+  assert.doesNotMatch(noneText + buildProposalDoc(none), /RFP-ZA-/);
+
+  // The generated shape is refused even when a caller passes it in.
+  assert.equal(isPlaceholderReference('RFP-ZA-10024'), true);
+  assert.equal(isPlaceholderReference('SYNTH-2026-014'), false);
+  assert.equal(findTenderReference('Reference: RFP-ZA-10024').reference, null);
+  assert.equal(findTenderReference('No reference is given here.').reference, null);
+});
+
+test('the document contents list does not repeat the cover and understanding sections', () => {
+  const draft = buildTechnicalProposalDraft({
+    tender: {
+      referenceNumber: '',
+      title: 'Cleaning services',
+      rawTextExcerpt: 'Tender reference: SYNTH-2026-014.',
+      submissionPack: {
+        technical: {
+          contents: ['1. Cover page', '2. Company profile and understanding of the scope', '3. Methodology and approach', '4. Pricing schedule']
+        }
+      }
+    },
+    profile: confirmedProfile
+  });
+  assert.deepEqual(draft.sections.slice(0, 4).map(s => s.title), [
+    'Cover and bidder details',
+    'Understanding of the requirement',
+    'Methodology and approach',
+    'Pricing schedule'
+  ]);
+  assert.equal(draft.sections.filter(s => /cover/i.test(s.title)).length, 1);
+  assert.equal(draft.sections.filter(s => /understanding/i.test(s.title)).length, 1);
+  // The tab strip never restarts its numbering.
+  assert.ok(!draft.sections.some(s => /^\d+[.)]\s/.test(s.title)));
 });

@@ -6,7 +6,8 @@ import type { IUserProfile } from '../types/tender';
  *
  * Rules this module keeps (they are asserted in test/technical-proposal.test.ts):
  * - No invented company facts. A profile field that is missing renders as a
- *   bracketed instruction and is listed as a gap.
+ *   bracketed instruction and is listed as a gap. The tender reference is read
+ *   from the document's own words, never generated, and an empty one is a gap.
  * - No invented narrative. Section text is a prompt to write, never a claim
  *   about experience, staff, equipment or certification.
  * - No invented prices. Budget arithmetic uses only quantities and rates the
@@ -128,6 +129,8 @@ export interface TechnicalProposalDraft {
     issuer: string;
     closing: string;
     referenceConfirmed: boolean;
+    /** The document sentence the reference was read from, when it states one. */
+    referenceSource?: string | null;
   };
   bidder: {
     companyName: string;
@@ -374,6 +377,50 @@ export function findContractPeriod(text?: string | null): { months: number; phra
   return reading.months === null ? null : { months: reading.months, phrase: reading.phrase || '' };
 }
 
+/** Shapes the app itself used to generate when a bidder left the reference blank. */
+const GENERATED_REFERENCE = /^RFP-ZA-\d{3,8}$/i;
+const EMPTY_REFERENCE_WORDS = /^(?:tbc|tba|tbd|n\/?a|none|unknown|untitled|reference)$/i;
+
+/** True for a reference this app generated or a document placeholder, never a real tender reference. */
+export function isPlaceholderReference(value?: string | null): boolean {
+  const v = clean(value);
+  if (!v) return false;
+  return GENERATED_REFERENCE.test(v) || EMPTY_REFERENCE_WORDS.test(v);
+}
+
+export interface TenderReferenceReading {
+  /** The reference the document states, or null when it states none. */
+  reference: string | null;
+  /** The sentence the reference was read from. */
+  phrase: string | null;
+}
+
+/**
+ * Reads the tender reference from the document's own words, and returns the
+ * sentence it came from. A generated or placeholder-shaped value is never
+ * returned: the draft shows the bidder a gap instead.
+ */
+export function findTenderReference(text?: string | null): TenderReferenceReading {
+  const body = clean(text);
+  if (!body) return { reference: null, phrase: null };
+  const patterns = [
+    /(?:tender|bid|rfp|quotation|contract|proposal)\s*(?:reference|ref|number|no\.?)\s*(?:number|no\.?)?\s*(?:is|of|:|#)?\s*([A-Za-z0-9][A-Za-z0-9\/._-]{2,30})/i,
+    /(?:reference|ref)\s*(?:number|no\.?)?\s*(?:is|:|#)?\s*([A-Za-z0-9][A-Za-z0-9\/._-]{2,30})/i
+  ];
+  for (const re of patterns) {
+    const m = body.match(re);
+    if (!m) continue;
+    const candidate = m[1].replace(/[.,;:]+$/, '');
+    if (!/\d/.test(candidate) || isPlaceholderReference(candidate)) continue;
+    // Quote the sentence around the reference itself, not the token plus its full stop.
+    const tokenStart = body.indexOf(candidate, m.index || 0);
+    const at = tokenStart >= 0 ? tokenStart : m.index || 0;
+    const span = sentenceAround(body, at, at + candidate.length);
+    return { reference: candidate, phrase: clean(body.slice(span.start, span.end)) };
+  }
+  return { reference: null, phrase: null };
+}
+
 export function computeBudget(input: {
   months: number | null;
   monthsConfirmed?: boolean;
@@ -472,7 +519,7 @@ export function computeBudget(input: {
   };
 }
 
-function headerGaps(bidder: TechnicalProposalDraft['bidder'], needsCidb: boolean): ProposalGap[] {
+function headerGaps(bidder: TechnicalProposalDraft['bidder'], needsCidb: boolean, hasReference: boolean): ProposalGap[] {
   const gaps: ProposalGap[] = [];
   const add = (id: string, what: string, where: string) => gaps.push({ id, what, where, area: 'header' });
   if (!bidder.companyName) add('companyName', 'Registered company name', 'Profile (Company details)');
@@ -480,6 +527,7 @@ function headerGaps(bidder: TechnicalProposalDraft['bidder'], needsCidb: boolean
   if (!bidder.contactEmail) add('contactEmail', 'Contact email for the bid', 'Profile (Contact details)');
   if (!bidder.contactPhone) add('contactPhone', 'Contact phone number for the bid', 'Profile (Contact details)');
   if (!bidder.province) add('province', 'Province of your business', 'Profile (Company details)');
+  if (!hasReference) add('reference', 'Tender reference number (the document text did not state one)', 'The tender reference in the document, then confirm it here');
   if (!bidder.bbeeLevel) add('bbbeeLevel', 'B-BBEE level, if this tender scores it', 'Your certificate or sworn affidavit, then your profile');
   if (needsCidb && !bidder.cidbGrading) add('cidbGrading', 'CIDB registration and grading (this tender mentions CIDB)', 'Your CIDB registration, then your profile');
   return gaps;
@@ -497,7 +545,7 @@ function coverBody(draft: Pick<TechnicalProposalDraft, 'tender' | 'bidder'>): st
     bidder.cidbGrading ? `CIDB: saved as grading ${bidder.cidbGrading} - attach your registration.` : '',
     '',
     'TENDER',
-    `Reference: ${tender.reference}`,
+    `Reference: ${tender.reference || '[Tender reference - confirm from the tender document]'}${tender.referenceSource ? ` - from the tender's wording "${tender.referenceSource}"` : ''}`,
     `Title: ${tender.title}`,
     `Issued by: ${tender.issuer}`,
     `Closes: ${tender.closing}`,
@@ -527,6 +575,15 @@ export function buildTechnicalProposalDraft(input: {
   const criteria = (technical.criteria || []).filter(c => clean(c.name) && Number(c.points) > 0);
   const requirements = (technical.requirements || []).filter(r => clean(r.text));
   const contents = (technical.contents || []).map(clean).filter(Boolean);
+  // The document's contents list often opens with the cover page and a company
+  // profile, which this draft already has: those are not added twice, and the
+  // document's own list numbers are stripped so the tab strip never restarts at 1.
+  const stripListNumber = (t: string) => t.replace(/^\s*(?:\d{1,2}\s*[.)]|[-\u2022*])\s*/, '').trim();
+  const TEMPLATE_TOPICS = [/^cover\b/i, /company\s+profile/i, /understanding\b/i];
+  const contentsSections = contents
+    .map(stripListNumber)
+    .filter(Boolean)
+    .filter(item => !TEMPLATE_TOPICS.some(re => re.test(item)));
   const rawText = clean(tender.rawTextExcerpt);
   const needsCidb = /\bCIDB\b/i.test(rawText) || Boolean(profile.cidbGrading);
 
@@ -548,20 +605,25 @@ export function buildTechnicalProposalDraft(input: {
       ? rawClosing
       : new Date(parsedClosing).toLocaleDateString('en-ZA', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' }))
     : 'Confirm the closing date in the tender document';
+  // The reference is read from the document's own words, never generated and never
+  // taken from a placeholder. When the document states none the field stays empty and
+  // a gap asks the bidder for it.
+  const referenceReading = findTenderReference(rawText);
   const tenderBlock = {
-    reference: clean(tender.referenceNumber) || '[Tender reference - confirm from the tender document]',
+    reference: referenceReading.reference || '',
+    referenceSource: referenceReading.phrase || null,
     title: clean(tender.title) || '[Tender title - confirm from the tender document]',
     issuer: clean(tender.issuingDepartment) || '[Issuing organ of state - confirm from the tender document]',
     closing,
-    referenceConfirmed: Boolean(clean(tender.referenceNumber))
+    referenceConfirmed: Boolean(referenceReading.reference)
   };
 
-  const gaps: ProposalGap[] = headerGaps(bidder, needsCidb);
+  const gaps: ProposalGap[] = headerGaps(bidder, needsCidb, Boolean(tenderBlock.reference));
   const sections: ProposalSection[] = [];
 
   sections.push({
     id: 'cover',
-    title: '1. Cover and bidder details',
+    title: 'Cover and bidder details',
     origin: 'template',
     body: coverBody({ tender: tenderBlock, bidder }),
     gaps: gaps.filter(g => g.area === 'header').map(g => g.what)
@@ -570,7 +632,7 @@ export function buildTechnicalProposalDraft(input: {
   const summary = (tender.submissionPack?.summary || []).map(clean).filter(Boolean);
   sections.push({
     id: 'understanding',
-    title: '2. Understanding of the requirement',
+    title: 'Understanding of the requirement',
     origin: 'template',
     body: [
       '[Describe, in your own words, what this tender asks for and what the issuer needs. Work from the scope and specification sections of the tender document, not from this draft.]',
@@ -596,8 +658,8 @@ export function buildTechnicalProposalDraft(input: {
         gaps: []
       });
     }
-  } else if (contents.length) {
-    for (const item of contents) {
+  } else if (contentsSections.length) {
+    for (const item of contentsSections) {
       sections.push({
         id: slug(item, 'section'),
         title: item,
@@ -606,7 +668,7 @@ export function buildTechnicalProposalDraft(input: {
         gaps: []
       });
     }
-  } else {
+  } else if (!contents.length) {
     sections.push({
       id: 'technical-approach',
       title: 'Technical approach',
@@ -808,7 +870,7 @@ export function buildProposalText(draft: TechnicalProposalDraft): string {
   const head = [
     PROPOSAL_DISCLAIMER,
     '',
-    `TENDER: ${draft.tender.reference} - ${draft.tender.title}`,
+    `TENDER: ${draft.tender.reference || '[Tender reference - confirm from the tender document]'} - ${draft.tender.title}`,
     `Issued by: ${draft.tender.issuer}`,
     `Closes: ${draft.tender.closing}`,
     '',
@@ -858,7 +920,7 @@ export function buildProposalDoc(draft: TechnicalProposalDraft): string {
   </td></tr></table>
   <p class="draft">${escapeHtml(PROPOSAL_DISCLAIMER)}</p>
   <p class="letterhead">${escapeHtml(draft.letterhead.note)}</p>
-  <p><strong>Tender:</strong> ${escapeHtml(draft.tender.reference)} - ${escapeHtml(draft.tender.title)}</p>
+  <p><strong>Tender:</strong> ${escapeHtml(draft.tender.reference || '[Tender reference - confirm from the tender document]')} - ${escapeHtml(draft.tender.title)}</p>
   <p><strong>Issued by:</strong> ${escapeHtml(draft.tender.issuer)}</p>
   <p><strong>Closes:</strong> ${escapeHtml(draft.tender.closing)}</p>
   <p><strong>Bidder:</strong> ${escapeHtml(draft.bidder.companyName || PLACEHOLDER.companyName)}${draft.bidder.registrationNumber ? ` (Reg: ${escapeHtml(draft.bidder.registrationNumber)})` : ''}</p>
