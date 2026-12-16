@@ -241,6 +241,14 @@ export function createMemoryRepos(): FoundationRepos {
         usage.set(key, counter);
         return clone(counter);
       },
+      async grant(tenantId, periodKey, amount) {
+        const key = `${tenantId}:${periodKey}`;
+        const counter = usage.get(key) || { tenantId, periodKey, analyses: 0, serpapiLookups: 0 };
+        const add = Math.max(0, Math.trunc(amount) || 0);
+        counter.bonusAnalyses = (counter.bonusAnalyses || 0) + add;
+        usage.set(key, counter);
+        return clone(counter);
+      },
     },
     profiles: {
       async get(tenantId) { const p = profiles.get(tenantId); return p ? clone(p) : null; },

@@ -28,6 +28,10 @@ export interface ShortlistTender {
     sarsPinRequired?: boolean;
     bbbeeRequired?: boolean;
     coidaRequired?: boolean;
+    /** A compulsory briefing or site meeting: a person has to confirm attendance. */
+    compulsoryBriefing?: boolean;
+    /** A 30% subcontracting condition: a person has to confirm it can be met. */
+    subcontracting30Percent?: boolean;
     additionalDocuments?: string[];
   };
 }
@@ -44,8 +48,15 @@ export interface ShortlistProfile {
   province?: string;
 }
 
-/** 'unchecked': the feed does not carry this tender's requirements, so no verdict is claimed. */
-export type ShortlistVerdict = 'ready' | 'close' | 'unchecked' | 'gaps';
+/**
+ * 'unchecked': the feed does not carry this tender's requirements, so no verdict is claimed.
+ * 'review': every check the profile can settle is met, but something only a
+ * person can settle is still open (a compulsory briefing, a subcontracting
+ * condition, a CIDB grading the app could not read). It is never a green
+ * result: the tender is not ready until someone confirms those against the
+ * tender document.
+ */
+export type ShortlistVerdict = 'ready' | 'review' | 'close' | 'unchecked' | 'gaps';
 
 export interface ShortlistItem {
   title: string;
@@ -65,6 +76,9 @@ export interface ShortlistItem {
   gaps: string[];
   /** Evidence strings for met requirements, so the list shows WHY it matched. */
   met: string[];
+  /** What only a person can settle before this tender is really ready. Never
+   *  empty on a green result: a known unresolved mandatory check suppresses it. */
+  review: string[];
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -127,6 +141,20 @@ function meetsGrade(held: CidbGrading, required: CidbGrading): boolean {
 }
 
 /**
+ * True when the profile clears the requirement ONLY through the PE uplift - it
+ * does not hold the grade the tender names, but one grade below it with PE
+ * status. That reading of the PE route is ours, not the tender's own words, so
+ * the shortlist asks a person to confirm it instead of presenting it as met.
+ */
+function clearsOnlyOnPeUplift(need: CidbGrading[], have: CidbGrading[]): boolean {
+  const holdsNamedGrade = need.some(req => have.some(h => h.className === req.className
+    && h.grade >= req.grade && (!req.pe || h.pe)));
+  if (holdsNamedGrade) return false;
+  return need.some(req => req.pe && have.some(h => h.className === req.className
+    && h.pe && h.grade < req.grade && h.grade + 1 >= req.grade));
+}
+
+/**
  * Does the profile's grading clear the tender's CIDB requirement?
  *
  * The rules are cidb's own (Register of Contractors, cidb.org.za):
@@ -179,6 +207,7 @@ export function rankTenderAgainstProfile(
   const checklist = tender.extractedComplianceChecklist || {};
   const met: string[] = [];
   const gaps: string[] = [];
+  const review: string[] = [];
   let applicable = 0;
 
   const check = (required: boolean | undefined, ok: boolean, metText: string, gapText: string) => {
@@ -218,11 +247,32 @@ export function rankTenderAgainstProfile(
     'Tender requires COIDA good standing; profile does not have it marked valid.'
   );
 
+  // A compulsory briefing is a condition of a valid bid and it cannot be met
+  // from a profile: it is a place and a time. Until someone confirms they can
+  // attend, the tender is not ready however well the profile matches.
+  if (checklist.compulsoryBriefing === true) {
+    review.push('Tender requires a compulsory briefing: confirm you can attend before you bid.');
+  }
+  // Same for a subcontracting condition: the profile can hold every document
+  // and still not be able to meet it.
+  if (checklist.subcontracting30Percent === true) {
+    review.push('Tender requires 30% subcontracting to designated groups: confirm you can meet it.');
+  }
+
   if (tender.cidbGradingRequired) {
     applicable += 1;
     const held = (profile.cidbGrading || '').trim();
-    if (cidbQualifies(tender.cidbGradingRequired, held)) {
+    const need = parseCidbGradings(tender.cidbGradingRequired);
+    const have = parseCidbGradings(held);
+    if (need.length === 0) {
+      // A stated grading we cannot read is NOT "no requirement": it must never
+      // pass. Nothing here claims it is met; a person has to read the document.
+      review.push(`The tender states a CIDB grading ("${tender.cidbGradingRequired}") that is not a readable class and grade: check the tender document.`);
+    } else if (cidbQualifies(tender.cidbGradingRequired, held)) {
       met.push(`CIDB grading ${held} meets the required ${tender.cidbGradingRequired}.`);
+      if (clearsOnlyOnPeUplift(need, have)) {
+        review.push(`CIDB ${held} clears CIDB ${tender.cidbGradingRequired} only on the PE uplift: confirm the tender's own wording and current CIDB guidance before you rely on it.`);
+      }
     } else if (held) {
       gaps.push(cidbGap(tender.cidbGradingRequired, held));
     } else {
@@ -245,6 +295,10 @@ export function rankTenderAgainstProfile(
   score = Math.max(0, Math.min(1, score));
 
   let verdict: ShortlistVerdict = gaps.length === 0 ? 'ready' : gaps.length === 1 ? 'close' : 'gaps';
+  // A known unresolved mandatory check is never green, even when every check
+  // the profile can settle is met. This is the one rule the shortlist and the
+  // digest both read, because both come through this function.
+  if (verdict === 'ready' && review.length > 0) verdict = 'review';
   if (!requirementsKnown) {
     // Never claim readiness from a requirements list we do not have.
     verdict = 'unchecked';
@@ -266,11 +320,12 @@ export function rankTenderAgainstProfile(
     metCount: met.length,
     gapCount: gaps.length,
     gaps,
-    met
+    met,
+    review
   };
 }
 
-const VERDICT_ORDER: Record<ShortlistVerdict, number> = { ready: 0, close: 1, unchecked: 2, gaps: 3 };
+const VERDICT_ORDER: Record<ShortlistVerdict, number> = { ready: 0, review: 1, close: 2, unchecked: 3, gaps: 4 };
 
 export function buildMorningShortlist(
   tenders: ShortlistTender[],

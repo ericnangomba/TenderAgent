@@ -82,8 +82,12 @@ CREATE TABLE IF NOT EXISTS foundation_usage_counters (
   period_key text NOT NULL,
   analyses integer NOT NULL DEFAULT 0,
   serpapi_lookups integer NOT NULL DEFAULT 0,
+  bonus_analyses integer NOT NULL DEFAULT 0,
   PRIMARY KEY (tenant_id, period_key)
 );
+-- Additive: operator analysis grants. Consumed counts are never rewritten, so
+-- an existing database keeps its history and only gains the new column.
+ALTER TABLE foundation_usage_counters ADD COLUMN IF NOT EXISTS bonus_analyses integer NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS foundation_profiles (
   tenant_id text PRIMARY KEY,
   profile jsonb NOT NULL,
@@ -265,6 +269,7 @@ function toUsage(row: any): UsageCounter {
     periodKey: row.period_key,
     analyses: Number(row.analyses),
     serpapiLookups: Number(row.serpapi_lookups),
+    bonusAnalyses: Number(row.bonus_analyses || 0),
   };
 }
 
@@ -556,6 +561,16 @@ export function createPostgresRepos(pool: PoolLike, tenantConstraintsReady = fal
         );
         if (rows[0]) return { allowed: true, counter: toUsage(rows[0]) };
         return { allowed: false, counter: await this.get(tenantId, periodKey) };
+      },
+      async grant(tenantId: string, periodKey: string, amount: number) {
+        const add = Math.max(0, Math.trunc(amount) || 0);
+        const { rows } = await pool.query(
+          `INSERT INTO foundation_usage_counters (tenant_id, period_key, bonus_analyses) VALUES ($1, $2, $3)
+           ON CONFLICT (tenant_id, period_key) DO UPDATE SET bonus_analyses = foundation_usage_counters.bonus_analyses + $3
+           RETURNING *`,
+          [tenantId, periodKey, add],
+        );
+        return toUsage(rows[0]);
       },
       async release(tenantId: string, periodKey: string, field: 'analyses' | 'serpapiLookups') {
         const col = USAGE_COLUMN[field];

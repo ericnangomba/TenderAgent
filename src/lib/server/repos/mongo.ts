@@ -33,6 +33,7 @@ const BillingEventSchema = new Schema({
 // UsageSchema below intentionally has no unique secondary index: _id carries tenant+period.
 const UsageSchema = new Schema({
   _id: String, tenantId: String, periodKey: String, analyses: Number, serpapiLookups: Number,
+  bonusAnalyses: Number,
 }, { versionKey: false });
 const ProfileSchema = new Schema({ _id: String, profile: Schema.Types.Mixed, updatedAt: Date }, { versionKey: false });
 const ApplicationSchema = new Schema({
@@ -168,6 +169,16 @@ export function createMongoRepos(): FoundationRepos {
         }
         const current = await m.Usage.findById(_id).lean();
         return { allowed: false, counter: current ? { ...strip<UsageCounter>(current), tenantId, periodKey } : { tenantId, periodKey, analyses: 0, serpapiLookups: 0 } };
+      },
+      async grant(tenantId, periodKey, amount) {
+        const _id = `${tenantId}:${periodKey}`;
+        const add = Math.max(0, Math.trunc(amount) || 0);
+        const d = await m.Usage.findByIdAndUpdate(
+          _id,
+          { $inc: { bonusAnalyses: add }, $setOnInsert: { tenantId, periodKey } },
+          { upsert: true, new: true },
+        ).lean();
+        return { ...strip<UsageCounter>(d), tenantId, periodKey };
       },
       async release(tenantId, periodKey, field) {
         const _id = `${tenantId}:${periodKey}`;
