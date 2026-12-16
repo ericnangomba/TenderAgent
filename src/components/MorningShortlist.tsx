@@ -100,7 +100,7 @@ export const MorningShortlist: React.FC<MorningShortlistProps> = ({ signedIn, on
         </span>
       </div>
       <p className={`text-xs mb-4 ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-        Fresh from the latest tender sync: what your company can bid on today, and what each tender still needs.
+        Fresh from the latest tender sync: a first-pass match against your saved profile, and what you still need to check.
       </p>
 
       <div className="space-y-3">

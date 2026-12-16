@@ -2322,9 +2322,10 @@ function rankTenderAgainstProfile(tender, profile, now) {
     if (need.length === 0) {
       review.push(`The tender states a CIDB grading ("${tender.cidbGradingRequired}") that is not a readable class and grade: check the tender document.`);
     } else if (cidbQualifies(tender.cidbGradingRequired, held)) {
-      met.push(`CIDB grading ${held} meets the required ${tender.cidbGradingRequired}.`);
       if (clearsOnlyOnPeUplift(need, have)) {
-        review.push(`CIDB ${held} clears CIDB ${tender.cidbGradingRequired} only on the PE uplift: confirm the tender's own wording and current CIDB guidance before you rely on it.`);
+        review.push(`You hold CIDB ${held} and the tender names ${tender.cidbGradingRequired}. This app does not decide whether that qualifies: verify the tender's own wording and current CIDB guidance.`);
+      } else {
+        met.push(`CIDB grading ${held} meets the required ${tender.cidbGradingRequired}.`);
       }
     } else if (held) {
       gaps.push(cidbGap(tender.cidbGradingRequired, held));

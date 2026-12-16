@@ -85,8 +85,10 @@ test('a match that only works through the PE uplift asks for confirmation', () =
   const item = rank(tender({ cidbGradingRequired: '6CE PE' }), { ...PROFILE, cidbGrading: '5CE PE' });
   assert.equal(item.manualReview, true);
   assert.notEqual(item.verdict, 'ready');
-  assert.match(item.review.join(' '), /only on the PE uplift/i);
-  assert.match(item.met.join(' '), /CIDB grading 5CE PE meets/i, 'the evidence still shows what matched');
+  assert.match(item.review.join(' '), /You hold CIDB 5CE PE and the tender names 6CE PE/i);
+  assert.match(item.review.join(' '), /does not decide whether that qualifies/i);
+  assert.equal(/one grade below|accepts one grade/i.test(item.review.join(' ')), false, 'the app never says the lower grade is accepted');
+  assert.equal(item.met.some(m => /meets the required/i.test(m)), false, 'an uplift match is not claimed as met');
 });
 
 test('a PE contractor holding the named grade is a plain match, not a review', () => {
