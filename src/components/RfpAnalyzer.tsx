@@ -7,6 +7,7 @@ import {
 import { findSourceClauses, ClauseKey } from '../lib/utils/sourceClauses';
 import { findExtraRequirements } from '../lib/utils/extraRequirements';
 import SubmissionPack from './SubmissionPack';
+import TechnicalProposalModal from './TechnicalProposalModal';
 import { ITender, IUserProfile, ISentrySpanRecord, IBidResponseSkeleton } from '../lib/types/tender';
 
 interface RfpAnalyzerProps {
@@ -45,6 +46,8 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
   // did not report (rule engine, local runner or cloud failover).
   const [usedEngine, setUsedEngine] = useState<string | null>(null);
   const [activeSkeleton, setActiveSkeleton] = useState<IBidResponseSkeleton | null>(null);
+  const [proposalOpen, setProposalOpen] = useState<boolean>(false);
+  const [proposalDirty, setProposalDirty] = useState<boolean>(false);
 
   const [isParsingPdf, setIsParsingPdf] = useState<boolean>(false);
   const [parseStatus, setParseStatus] = useState<string>('');
@@ -212,6 +215,11 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
   };
 
   const executePipeline = async () => {
+    // A new check replaces the results, and with them the proposal draft in this
+    // tab. Say so rather than dropping the bidder's edits silently.
+    if (proposalDirty && !window.confirm('Running a new check replaces the proposal draft in this tab. Download or copy it first if you want to keep it. Continue?')) {
+      return;
+    }
     setAnalysisError('');
     setIsUploading(true);
     window.dispatchEvent(new CustomEvent('tenderagent:busy', { detail: true }));
@@ -783,6 +791,38 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
             </div>
 
             {extractedData.submissionPack && <SubmissionPack pack={extractedData.submissionPack} dark={isDarkMode} />}
+
+            {/* Editable technical proposal, built from this tender's own text and the
+                confirmed profile. It drafts only: nothing is submitted and no price,
+                period or company detail is filled in for the bidder. */}
+            <div className={`rounded-lg border p-4 mb-6 ${isDarkMode ? 'bg-slate-950/70 border-slate-800' : 'bg-white border-slate-200'}`} data-testid="proposal-draft-cta">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h4 className={`font-semibold text-sm ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>Technical proposal draft</h4>
+                  <p className={`text-xs mt-1 max-w-2xl ${isDarkMode ? 'text-slate-300' : 'text-slate-600'}`}>
+                    An editable proposal laid out around what this tender scores, using the company details saved in your profile. Missing information is listed instead of filled in, and the budget multiplies the quantities and rates you enter yourself.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="open-proposal-draft"
+                  onClick={() => setProposalOpen(true)}
+                  className="shrink-0 px-3 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg transition-colors"
+                >
+                  Draft technical proposal
+                </button>
+              </div>
+            </div>
+
+            <TechnicalProposalModal
+              key={extractedData.referenceNumber || extractedData.title || 'proposal-draft'}
+              open={proposalOpen}
+              onClose={() => setProposalOpen(false)}
+              tender={extractedData}
+              profile={userProfile}
+              isDarkMode={isDarkMode}
+              onDirtyChange={setProposalDirty}
+            />
 
             {/* Split: Requirements Checklist (Left) & Allocation Evaluation Split (Right) */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
