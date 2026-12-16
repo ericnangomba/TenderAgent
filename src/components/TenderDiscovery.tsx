@@ -95,6 +95,10 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
     if (selectedCategory === 'All Categories') return true;
     return l.category === selectedCategory;
   });
+  // Opportunities and notices are counted apart: a notice is shown for
+  // reference, never as something to bid on.
+  const visibleNotices = filteredLeads.filter(l => Boolean(l.noticeType)).length;
+  const visibleOpportunities = filteredLeads.length - visibleNotices;
 
   // Urgency badge computed from the real closing date (no hardcoded labels).
   const getUrgencyTag = (lead: IDiscoveredLead) => {
@@ -213,9 +217,11 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
       {/* Results Header */}
       <div className={`flex items-center justify-between text-xs px-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
         <div>
-          Showing <span className={`font-semibold ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>{filteredLeads.length}</span> tender{filteredLeads.length === 1 ? '' : 's'}
+          Showing <span className={`font-semibold ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>{visibleOpportunities}</span> {visibleNotices > 0
+            ? `opportunit${visibleOpportunities === 1 ? 'y' : 'ies'}`
+            : `tender${visibleOpportunities === 1 ? '' : 's'}`}
+          {visibleNotices > 0 && <span> and <span className={`font-semibold ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>{visibleNotices}</span> notice{visibleNotices === 1 ? '' : 's'} for reference</span>}
           {closedCount > 0 && <span> ({openCount} open, {closedCount} closed)</span>}
-          {noticeCount > 0 && <span> • {noticeCount} notice{noticeCount === 1 ? '' : 's'} shown for reference</span>}
           {sourceNote && <span> • Source: <span className="text-emerald-600 font-medium">{sourceNote}</span></span>}
         </div>
         <div className="flex items-center gap-1.5 text-slate-400">
@@ -250,10 +256,13 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
                 <span className="font-mono text-xs font-semibold text-emerald-600">
                   {lead.referenceNumber}
                 </span>
-                <span className={`text-[11px] flex items-center gap-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
-                  <Calendar className="w-3 h-3 text-slate-400" />
-                  <span>Closes: {lead.closingDate}</span>
-                </span>
+                {/* A notice has no bid to close, so it carries no closing date here. */}
+                {!lead.noticeType && (
+                  <span className={`text-[11px] flex items-center gap-1 ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>
+                    <Calendar className="w-3 h-3 text-slate-400" />
+                    <span>Closes: {lead.closingDate}</span>
+                  </span>
+                )}
               </div>
 
               {/* A notice is reference material: say what it is instead of a countdown. */}
