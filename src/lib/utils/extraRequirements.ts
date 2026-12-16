@@ -5,6 +5,8 @@
  * or silent the answer is null / absent, and the user confirms in the document.
  */
 
+import { cidbCandidateText, cidbTokens } from './cidbGradeText';
+
 export type PointsSystem = '80/20' | '90/10';
 
 const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -34,19 +36,14 @@ export function detectPointsSystem(text: string): { system: PointsSystem | null;
   return { system: null, basis: null };
 }
 
-const CIDB_CLASS = 'CE|GB|EB|ME|EP|SQ|SH|SK|SF|SO';
-
-/** A CIDB grade like "6CE" or "3 EB", only when it sits next to CIDB wording. Never "2ND" or "8GB". */
+/** Preserve nearby CIDB candidates without treating an unlabelled token as grading. */
 export function detectCidbGrade(text: string): string | null {
   const src = text || '';
-  const re = new RegExp(`\\b([1-9])\\s?(${CIDB_CLASS})\\b(\\s*PE)?`, 'g');
-  for (const m of src.matchAll(re)) {
-    const near = src.slice(Math.max(0, m.index! - 300), m.index! + 300);
-    if (/CIDB|contractor\s+grading|construction\s+industry\s+development/i.test(near)) {
-      return `${m[1]}${m[2]}${m[3] ? ' PE' : ''}`;
-    }
-  }
-  return null;
+  const candidates = cidbTokens(src).filter(token => {
+    const near = src.slice(Math.max(0, token.index! - 300), token.index! + 300);
+    return /CIDB|contractor\s+grading|construction\s+industry\s+development/i.test(near);
+  });
+  return cidbCandidateText(candidates) ?? null;
 }
 
 export interface ExtraRequirement {

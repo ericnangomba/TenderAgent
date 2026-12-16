@@ -220,9 +220,9 @@ test('check 4: the shortlist and the morning email agree for the same account', 
     assert.equal(labels.get(unread.title.trim()), 'Requirements not read yet');
     assert.equal(labels.get(manual.title.trim()), 'Manual review');
     const manualItem = items.find((item: any) => item.referenceNumber === manual.referenceNumber);
-    assert.equal(manualItem.verdict, 'gaps');
-    assert.ok(manualItem.gaps.some((gap: string) => gap.includes('confirm 1 identified item')));
-    assert.match(t.mailSender.outbox[0].text, /Manual review: Compulsory briefing/);
+    assert.equal(manualItem.verdict, 'close');
+    assert.ok(manualItem.review.some((gap: string) => gap.includes('confirm 1 identified item')));
+    assert.match(t.mailSender.outbox[0].text, /Manual review: Tender requires a compulsory briefing/);
     assert.doesNotMatch(t.mailSender.outbox[0].text, /Signed pricing schedule/);
   } finally {
     await stopTestApp(t);

@@ -141,6 +141,9 @@ export interface UsageCounter {
   periodKey: string;
   analyses: number;
   serpapiLookups: number;
+  /** Extra analyses an operator granted for this period. The consumed count is
+   *  never rewritten by a grant, so this is the only record of the top-up. */
+  bonusAnalyses?: number;
 }
 
 export interface TenantProfile {
@@ -252,6 +255,9 @@ export interface FoundationRepos {
      *  not to be consumed (missing API key, failed lookup, pipeline error).
      *  Never decrements below zero. */
     release(tenantId: string, periodKey: string, field: 'analyses' | 'serpapiLookups'): Promise<UsageCounter>;
+    /** Add a bounded operator grant of extra analyses to this period. The
+     *  consumed count is untouched, so usage history stays intact. */
+    grant(tenantId: string, periodKey: string, amount: number): Promise<UsageCounter>;
   };
   profiles: {
     get(tenantId: string): Promise<TenantProfile | null>;

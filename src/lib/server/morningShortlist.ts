@@ -12,6 +12,8 @@
  * profile has on file - never as a bare score.
  */
 
+import { cidbNeedsManualLogic, cidbTokens } from '../utils/cidbGradeText';
+
 export interface ShortlistTender {
   title?: string;
   referenceNumber?: string;
@@ -59,8 +61,10 @@ export interface ShortlistItem {
   daysToClose: number;
   estimatedBudget: string;
   verdict: ShortlistVerdict;
-  /** True when a requirement was found but cannot be verified from this profile. */
-  manualReview?: boolean;
+  /** Unresolved terms that need a person, distinct from missing profile evidence. */
+  review: string[];
+  /** An amber flag on an otherwise matching profile; the verdict enum stays stable. */
+  manualReview: boolean;
   /** 0..1 share of applicable requirements met, after the province tweak. */
   score: number;
   metCount: number;
@@ -99,7 +103,6 @@ function sastDayNumber(d: Date): number {
  * EB/EP electrical building and infrastructure, and the specialist SA-SQ
  * classes. Each class is its own register.
  */
-const CIDB_TOKEN_SOURCE = '\\b([1-9])\\s?(CE|EE|GB|ME|EB|EP|S[A-Q])(\\s?PE)?\\b';
 
 export interface CidbGrading {
   /** 1 to 9. Nine is the highest grade and carries the highest tender value limit. */
@@ -114,8 +117,8 @@ export interface CidbGrading {
 export function parseCidbGradings(value: string | undefined): CidbGrading[] {
   if (!value) return [];
   const out: CidbGrading[] = [];
-  for (const m of value.matchAll(new RegExp(CIDB_TOKEN_SOURCE, 'gi'))) {
-    out.push({ grade: Number(m[1]), className: m[2].toUpperCase(), pe: Boolean(m[3]) });
+  for (const m of cidbTokens(value)) {
+    out.push({ grade: Number(m[1]), className: m[2].toUpperCase(), pe: /PE$/i.test(m[0]) });
   }
   return out;
 }
@@ -142,6 +145,7 @@ function meetsGrade(held: CidbGrading, required: CidbGrading): boolean {
  *    contractor one grade below.
  */
 export function cidbQualifies(required: string | undefined, held: string | undefined): boolean {
+  if (required && cidbNeedsManualLogic(required)) return false;
   const need = parseCidbGradings(required);
   if (need.length === 0) return !required?.trim(); // an unreadable stated bar is not a pass
   const have = parseCidbGradings(held);
@@ -223,10 +227,10 @@ export function rankTenderAgainstProfile(
   );
 
   if (checklist.compulsoryBriefing === true) {
-    reviews.push('Compulsory briefing: confirm attendance and any proof required in the official tender pack.');
+    reviews.push('Tender requires a compulsory briefing: confirm you can attend or verify attendance and proof in the official tender pack.');
   }
   if (checklist.subcontracting30Percent === true) {
-    reviews.push('Subcontracting: confirm the stated conditions and required evidence in the official tender pack.');
+    reviews.push('Tender requires 30% subcontracting: confirm the stated condition and required evidence in the official tender pack.');
   }
   const returnables = Array.isArray(checklist.additionalDocuments)
     ? [...new Set(checklist.additionalDocuments.filter((entry): entry is string => typeof entry === 'string').map(entry => entry.trim()).filter(Boolean))]
@@ -242,7 +246,9 @@ export function rankTenderAgainstProfile(
     const held = (profile.cidbGrading || '').trim();
     const stated = parseCidbGradings(tender.cidbGradingRequired);
     if (!stated.length) {
-      reviews.push('CIDB: the stated grading could not be read. Check the official tender pack.');
+      reviews.push('CIDB: the stated grading could not be read as a class and grade. Check the official tender pack.');
+    } else if (cidbNeedsManualLogic(tender.cidbGradingRequired)) {
+      reviews.push('CIDB: multiple grading terms need manual review. Check which classes and grades must be held together and which are alternatives.');
     } else if (cidbQualifies(tender.cidbGradingRequired, held)) {
       const standardMatch = stated.some(required => !required.pe && parseCidbGradings(held)
         .some(grade => grade.className === required.className && meetsGrade(grade, required)));
@@ -258,8 +264,6 @@ export function rankTenderAgainstProfile(
     }
   }
 
-  // Keep unresolved requirements first, including in the two-line digest summary.
-  gaps.unshift(...reviews);
   let score = applicable === 0 ? 0.5 : met.length / applicable;
   const tenderProvince = (tender.province || '').toLowerCase();
   const profileProvince = (profile.province || '').toLowerCase();
@@ -275,11 +279,9 @@ export function rankTenderAgainstProfile(
   score = Math.max(0, Math.min(1, score));
 
   let verdict: ShortlistVerdict = gaps.length === 0 ? 'ready' : gaps.length === 1 ? 'close' : 'gaps';
-  const manualReview = requirementsKnown && reviews.length > 0;
-  if (manualReview) {
-    verdict = 'gaps';
-    score = Math.min(score, 0.5);
-  }
+  const manualReview = requirementsKnown && reviews.length > 0 && gaps.length === 0;
+  if (manualReview) verdict = 'close';
+  if (reviews.length > 0) score = Math.min(score, 0.5);
   if (!requirementsKnown) {
     // Never claim readiness from a requirements list we do not have.
     verdict = 'unchecked';
@@ -297,7 +299,8 @@ export function rankTenderAgainstProfile(
     daysToClose,
     estimatedBudget: tender.estimatedBudget || '',
     verdict,
-    ...(manualReview ? { manualReview } : {}),
+    manualReview,
+    review: reviews,
     score,
     metCount: met.length,
     gapCount: gaps.length,

@@ -100,8 +100,8 @@ test('unverified conditions never get a green profile match', () => {
   for (const [extractedComplianceChecklist, evidence] of checks) {
     const [item] = buildMorningShortlist([tender({ extractedComplianceChecklist })], FULL_PROFILE, NOW);
     assert.equal(item.manualReview, true);
-    assert.equal(item.verdict, 'gaps');
-    assert.equal(item.gaps.filter(v => v.includes(evidence)).length, 1);
+    assert.equal(item.verdict, 'close');
+    assert.equal(item.review.filter(v => v.toLowerCase().includes(evidence.toLowerCase())).length, 1);
   }
 });
 
@@ -110,12 +110,12 @@ test('PE grade is only a conditional match and an unreadable grade needs review'
   const unreadable = tender({ cidbGradingRequired: 'See attached tender data' });
   const [conditional] = buildMorningShortlist([needsPe], { ...FULL_PROFILE, cidbGrading: '6CE PE' }, NOW);
   assert.equal(conditional.manualReview, true);
-  assert.match(conditional.gaps[0], /confirm the buyer’s conditions/i);
+  assert.match(conditional.review[0], /confirm the buyer’s conditions/i);
   const [standard] = buildMorningShortlist([needsPe], { ...FULL_PROFILE, cidbGrading: '7CE' }, NOW);
   assert.equal(standard.verdict, 'ready');
   const [unknown] = buildMorningShortlist([unreadable], FULL_PROFILE, NOW);
   assert.equal(unknown.manualReview, true);
-  assert.match(unknown.gaps[0], /grading could not be read/i);
+  assert.match(unknown.review[0], /grading could not be read/i);
 });
 
 test('full profile ranks ready with evidence for every met requirement', () => {

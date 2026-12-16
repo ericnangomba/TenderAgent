@@ -46,7 +46,7 @@ test('closed or undated releases are dropped', () => {
 
 test('cidb grade finder', () => {
   assert.equal(findCidbGrade('needs 7 CE contractor'), '7CE');
-  assert.equal(findCidbGrade('grade 3GB PE'), '3GB');
+  assert.equal(findCidbGrade('grade 3GB PE'), '3GB PE');
   assert.equal(findCidbGrade('no grade here'), undefined);
 });
 

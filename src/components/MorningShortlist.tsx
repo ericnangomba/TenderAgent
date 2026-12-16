@@ -13,12 +13,15 @@ interface ShortlistItem {
   daysToClose: number;
   estimatedBudget: string;
   verdict: 'ready' | 'close' | 'unchecked' | 'gaps';
+  /** Every profile check met, but something only a person can settle is open. */
   manualReview?: boolean;
   score: number;
   metCount: number;
   gapCount: number;
   gaps: string[];
   met: string[];
+  /** What only a person can settle before this tender is really ready. */
+  review?: string[];
 }
 
 interface MorningShortlistProps {
@@ -33,6 +36,9 @@ const VERDICT_STYLE: Record<ShortlistItem['verdict'], { label: string; classes: 
   unchecked: { label: 'Not checked', classes: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700', Icon: AlertTriangle },
   gaps: { label: 'Gaps', classes: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800', Icon: XCircle }
 };
+
+/** Amber, with the action named: an unresolved mandatory check is never green. */
+const MANUAL_REVIEW_STYLE = { label: 'Manual review', classes: 'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800', Icon: AlertTriangle };
 
 export const MorningShortlist: React.FC<MorningShortlistProps> = ({ signedIn, onSelectTenderForAnalysis, isDarkMode = false }) => {
   const [items, setItems] = useState<ShortlistItem[]>([]);
@@ -99,9 +105,12 @@ export const MorningShortlist: React.FC<MorningShortlistProps> = ({ signedIn, on
 
       <div className="space-y-3">
         {top.map(item => {
-          const { label, classes, Icon } = item.manualReview
-            ? { ...VERDICT_STYLE.close, label: 'Manual review' }
-            : VERDICT_STYLE[item.verdict];
+          const style = VERDICT_STYLE[item.verdict] || VERDICT_STYLE.unchecked;
+          const manual = item.manualReview === true;
+          const label = manual ? MANUAL_REVIEW_STYLE.label : style.label;
+          const classes = manual ? MANUAL_REVIEW_STYLE.classes : style.classes;
+          const Icon = manual ? MANUAL_REVIEW_STYLE.Icon : style.Icon;
+          const review = item.review || [];
           return (
             <div key={item.referenceNumber || item.title} className={`border rounded-lg p-3 ${isDarkMode ? 'border-slate-800 bg-slate-950/40' : 'border-slate-200 bg-slate-50/60'}`}>
               <div className="flex items-start justify-between gap-2 flex-wrap">
@@ -139,8 +148,14 @@ export const MorningShortlist: React.FC<MorningShortlistProps> = ({ signedIn, on
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
-              {(item.gaps.length > 0 || item.met.length > 0) && (
+              {(item.gaps.length > 0 || item.met.length > 0 || review.length > 0) && (
                 <ul className={`mt-2 space-y-0.5 text-[11px] leading-snug ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
+                  {review.map((r, i) => (
+                    <li key={`r${i}`} className="flex items-start gap-1.5">
+                      <AlertTriangle className="w-3 h-3 mt-0.5 shrink-0 text-amber-500" />
+                      <span>{r}</span>
+                    </li>
+                  ))}
                   {item.gaps.map((g, i) => (
                     <li key={`g${i}`} className="flex items-start gap-1.5">
                       <XCircle className="w-3 h-3 mt-0.5 shrink-0 text-rose-500" />

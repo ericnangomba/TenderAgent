@@ -64,6 +64,31 @@ export function freemiumBaselineApplies(ent: Entitlement | null, config: Foundat
 }
 
 export const FREEMIUM_INCLUDED_ANALYSES = 3;
+/** The complimentary tester cohort's monthly analyses (unchanged behaviour). */
+export const TEST_COHORT_INCLUDED_ANALYSES = 20;
+
+/**
+ * Extra analyses an operator granted for this period. It is added to the
+ * allowance, never subtracted from the consumed count, so the counter stays the
+ * true record of what the account used.
+ */
+export function bonusAnalysesOf(counter: { bonusAnalyses?: number } | null | undefined): number {
+  const n = Number(counter?.bonusAnalyses ?? 0);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+}
+
+/**
+ * The analyses an account's own plan includes this period, before any operator
+ * grant: the freemium baseline, the tester cohort, or the paid plan's allowance.
+ * One function so the guard, the account page and an operator top-up can never
+ * disagree about what the account is entitled to.
+ */
+export function includedAnalysesFor(ent: Entitlement | null, config: FoundationConfig, now: Date = new Date()): number {
+  if (freemiumBaselineApplies(ent, config, now)) return FREEMIUM_INCLUDED_ANALYSES;
+  if (ent?.planId === 'test_cohort') return TEST_COHORT_INCLUDED_ANALYSES;
+  const plan = getPlan(ent?.planId, config.plans);
+  return plan ? plan.includedAnalyses : 0;
+}
 
 export interface ApplyResult {
   applied: boolean;
@@ -179,11 +204,15 @@ export async function authorizeAndConsume(
     // signed-in account, including former beta testers. Calendar-keyed, so
     // an expired beta window's beta_pilot_v1 usage can never reset it.
     if (action !== 'analysis') return { allowed: false, reason: 'no_subscription', status };
-    const usage = await repos.usage.get(tenantId, currentPeriodKey(now));
-    if (usage.analyses >= FREEMIUM_INCLUDED_ANALYSES) return { allowed: false, reason: 'freemium_limit_reached', status };
-    const claim = await repos.usage.tryConsume(tenantId, currentPeriodKey(now), 'analyses', FREEMIUM_INCLUDED_ANALYSES);
+    const periodKey = currentPeriodKey(now);
+    const usage = await repos.usage.get(tenantId, periodKey);
+    // An operator grant raises the allowance for this period; the consumed
+    // count is untouched, so the history of what was used stays true.
+    const limit = FREEMIUM_INCLUDED_ANALYSES + bonusAnalysesOf(usage);
+    if (usage.analyses >= limit) return { allowed: false, reason: 'freemium_limit_reached', status };
+    const claim = await repos.usage.tryConsume(tenantId, periodKey, 'analyses', limit);
     if (!claim.allowed) return { allowed: false, reason: 'no_subscription', status };
-    return { allowed: true, status, periodKey: currentPeriodKey(now) };
+    return { allowed: true, status, periodKey };
   }
   if (status === 'cancelled' || status === 'past_due') {
     return { allowed: false, reason: 'subscription_inactive', status };
@@ -192,12 +221,17 @@ export async function authorizeAndConsume(
   const plan = getPlan(ent?.planId, config.plans);
   if (!plan) return { allowed: false, reason: 'unknown_plan', status };
 
-  const limit = ent?.planId === 'test_cohort' ? (action === 'analysis' ? 20 : 0) : (action === 'analysis' ? plan.includedAnalyses : plan.includedSerpapiLookups);
+  const periodKey = usagePeriodKey(ent, now);
+  const base = action === 'analysis'
+    ? includedAnalysesFor(ent, config, now)
+    : (ent?.planId === 'test_cohort' ? 0 : plan.includedSerpapiLookups);
+  const bonus = action === 'analysis' ? bonusAnalysesOf(await repos.usage.get(tenantId, periodKey)) : 0;
+  const limit = base + bonus;
   const field = action === 'analysis' ? 'analyses' : 'serpapiLookups';
-  const claim = await repos.usage.tryConsume(tenantId, usagePeriodKey(ent, now), field, limit);
+  const claim = await repos.usage.tryConsume(tenantId, periodKey, field, limit);
   if (!claim.allowed) return { allowed: false, reason: 'plan_limit_reached', status };
 
-  return { allowed: true, status, periodKey: usagePeriodKey(ent, now) };
+  return { allowed: true, status, periodKey };
 }
 
 export type GatedAction = 'analysis' | 'serpapi';
@@ -231,7 +265,7 @@ export async function checkAccess(
     // Freemium baseline: see authorizeAndConsume.
     if (action !== 'analysis') return { allowed: false, reason: 'no_subscription', status };
     const usage = await repos.usage.get(tenantId, currentPeriodKey(now));
-    if (usage.analyses >= FREEMIUM_INCLUDED_ANALYSES) return { allowed: false, reason: 'freemium_limit_reached', status };
+    if (usage.analyses >= FREEMIUM_INCLUDED_ANALYSES + bonusAnalysesOf(usage)) return { allowed: false, reason: 'freemium_limit_reached', status };
     return { allowed: true, status, periodKey: currentPeriodKey(now) };
   }
   if (status === 'cancelled' || status === 'past_due') {
@@ -243,7 +277,9 @@ export async function checkAccess(
 
   const usage = await repos.usage.get(tenantId, usagePeriodKey(ent, now));
   const used = action === 'analysis' ? usage.analyses : usage.serpapiLookups;
-  const limit = ent?.planId === 'test_cohort' ? (action === 'analysis' ? 20 : 0) : (action === 'analysis' ? plan.includedAnalyses : plan.includedSerpapiLookups);
+  const limit = action === 'analysis'
+    ? includedAnalysesFor(ent, config, now) + bonusAnalysesOf(usage)
+    : (ent?.planId === 'test_cohort' ? 0 : plan.includedSerpapiLookups);
   if (used >= limit) return { allowed: false, reason: 'plan_limit_reached', status };
 
   return { allowed: true, status, periodKey: usagePeriodKey(ent, now) };

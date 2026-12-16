@@ -61,3 +61,9 @@ Run only after the backend build changes, and only with the verification account
 
 Anything that needs a real SMME, a real customer account, or a real tender
 document is outside this check and outside the agent's authority.
+
+## Official-source test cases
+
+- [Kopanong Municipality, Bethulie sewer-works notice](https://kopanonglm.gov.za/tenders-posted/) (historical reference KLM/BET/SEWR/02/25-26): both a civil and a mechanical grade group are stated. Slash-form PE markers must be kept, not treated as plain grades. `test/cidb-compound-regression.test.ts` checks the grade clause through feed and document extraction, saved requirements, and the shortlist. This slice deliberately routes compound or unclear criteria to manual review, even when both classes appear on the profile; it does not decide briefing attendance or adjudication.
+- **Pending fixture:** [eThekwini 1M-36458 Addendum 1, §§1–5](https://www.etenders.gov.za/home/Download/?blobName=76d4e4c3-28b9-411a-a4dc-f403b9f80859.pdf&downloadedFileName=1M-36458_Addendum_1__27-07-2026+Bidders.pdf#page=1). Verify changed closing and grade against the latest issuer pages without dropping the preserved briefing or acknowledgement requirement.
+- **Pending fixture:** [Stellenbosch B/SM 28/27 bid notice, p. 2](https://stellenbosch.gov.za/wp-content/uploads/library/2026/Tender-BSM-28-27-Construction-of-basic-services-Enkanini-Informal-Settlements-Kayamandi.pdf#page=2). Verify that exact closing and compulsory attendance are independent gates.

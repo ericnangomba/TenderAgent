@@ -21,6 +21,7 @@
  *   still has one (written before readings were scoped) is ignored on read, so
  *   an older row cannot leak into anyone's verdict.
  */
+import { cidbCandidateText, cidbNeedsManualLogic, cidbTokens } from '../utils/cidbGradeText';
 import type { TenderArchiveStore } from './tenderArchive';
 
 export interface StoredRequirements {
@@ -132,14 +133,24 @@ export function tenderForTenant(tender: any, tenantId?: string | null): any {
         return clean;
       })()
     : rest;
+  // Older feed snapshots may hold just the first grade; examine the retained
+  // public text so a stale field or an older personal reading cannot erase
+  // evidence that multiple requirements need a human.
+  const excerpt = typeof rest.rawTextExcerpt === 'string' ? rest.rawTextExcerpt : '';
+  const fromExcerpt = /CIDB|contractor\s+grading/i.test(excerpt) ? cidbCandidateText(cidbTokens(excerpt)) : undefined;
+  const publicGrade = fromExcerpt && cidbNeedsManualLogic(fromExcerpt)
+    ? fromExcerpt : publicPart.cidbGradingRequired;
+  const publicView = publicGrade ? { ...publicPart, cidbGradingRequired: publicGrade } : publicPart;
   const mine = requirementsForTenant(tender, tenantId);
   if (!mine) {
-    return rest.requirementsReadAt ? { ...publicPart, requirementsKnown: false } : publicPart;
+    return rest.requirementsReadAt ? { ...publicView, requirementsKnown: false } : publicView;
   }
+  const grade = typeof publicGrade === 'string' && cidbNeedsManualLogic(publicGrade)
+    ? publicGrade : mine.cidbGradingRequired;
   return {
-    ...publicPart,
+    ...publicView,
     extractedComplianceChecklist: mine.extractedComplianceChecklist,
-    ...(mine.cidbGradingRequired ? { cidbGradingRequired: mine.cidbGradingRequired } : {}),
+    ...(grade ? { cidbGradingRequired: grade } : {}),
     requirementsReadAt: mine.requirementsReadAt,
     requirementsKnown: true,
   };

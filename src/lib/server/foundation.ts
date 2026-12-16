@@ -10,7 +10,8 @@ import type { FoundationRepos } from './repos/types';
 import type { GatedAction } from './entitlement';
 import { createMemoryRepos } from './repos/memory';
 import { createAuthRouter, createSessionMiddleware } from './auth';
-import { authorizeAndConsume, entitlementStatus, currentPeriodKey, usagePeriodKey, freemiumBaselineApplies, FREEMIUM_INCLUDED_ANALYSES, type AccessDecision } from './entitlement';
+import { authorizeAndConsume, entitlementStatus, currentPeriodKey, usagePeriodKey, freemiumBaselineApplies, bonusAnalysesOf, FREEMIUM_INCLUDED_ANALYSES, TEST_COHORT_INCLUDED_ANALYSES, type AccessDecision } from './entitlement';
+import { allowanceFor, grantAnalyses, MAX_BONUS_PER_PERIOD, MAX_GRANT_ANALYSES } from './analysisAllowance';
 import { createWebhookRouter, createBillingApiRouter, MockBillingProvider, PaystackBillingProvider, type BillingProvider } from './billing';
 import { evaluateReadiness, seedRequirementsForTender, type BidApplication, type Requirement } from './readiness';
 import { randomBytes, createHash } from 'node:crypto';
@@ -508,6 +509,44 @@ export function createFoundation(options: FoundationOptions = {}): Foundation {
     }
   });
 
+  // Operator analysis allowance. A bounded top-up for ONE account, resolved
+  // server-side from its email: the caller cannot name a tenant, a plan, a
+  // period or a counter. The consumed count is never rewritten (usage history
+  // stays true) and the entitlement row, plan and billing are never touched.
+  // The confirmation must repeat the account's own email, so a mistyped
+  // address cannot top up the wrong tester, and every grant is logged with the
+  // operator's user id.
+  adminRouter.get('/analyses', requireAdmin, async (req: Request, res: Response) => {
+    const email = typeof req.query.email === 'string' ? req.query.email : '';
+    if (!email.includes('@')) { res.status(400).json({ success: false, error: 'valid_email_required' }); return; }
+    try {
+      const allowance = await allowanceFor(repos, config, email, new Date());
+      if (!allowance) { res.status(404).json({ success: false, error: 'account_not_found' }); return; }
+      console.log(`[admin] analyses viewed by=${req.auth!.userId} account=${allowance.email}`);
+      res.json({ success: true, allowance, maxGrant: MAX_GRANT_ANALYSES, maxBonus: MAX_BONUS_PER_PERIOD });
+    } catch {
+      res.status(503).json({ success: false, error: 'allowance_unavailable' });
+    }
+  });
+
+  adminRouter.post('/analyses/grant', requireAdmin, pilotWriteLimit, async (req: Request, res: Response) => {
+    const now = new Date();
+    try {
+      const result = await grantAnalyses(repos, config, req.body || {}, now);
+      if (!result.ok) {
+        const status = result.error === 'account_not_found' ? 404
+          : result.error === 'period_bonus_cap_reached' ? 409
+          : 400;
+        res.status(status).json({ success: false, error: result.error, ...(result.account ? { account: result.account } : {}) });
+        return;
+      }
+      console.log(`[admin] analyses GRANT by=${req.auth!.userId} account=${result.before.email} amount=${result.amount} period=${result.before.periodKey} used=${result.before.used} included=${result.before.included} bonus=${result.before.bonus}->${result.after.bonus} at=${now.toISOString()}`);
+      res.json({ success: true, amount: result.amount, allowance: result.after });
+    } catch {
+      res.status(503).json({ success: false, error: 'grant_unconfirmed' });
+    }
+  });
+
   const accountRouter = Router();
   const deletionAttempts = new Map<string, { count: number; until: number }>();
   accountRouter.delete('/account', async (req: Request, res: Response) => {
@@ -550,6 +589,9 @@ export function createFoundation(options: FoundationOptions = {}): Foundation {
     const onFreemium = freemiumBaselineApplies(ent, config, now);
     const usage = await repos.usage.get(req.auth.tenantId, onFreemium ? currentPeriodKey(now) : usagePeriodKey(ent, now));
     const plan = getPlan(ent?.planId, config.plans);
+    // An operator grant raises this period's allowance; the used count above is
+    // what the account actually consumed and is never rewritten.
+    const bonus = bonusAnalysesOf(usage);
     res.json({
       success: true,
       account: {
@@ -564,11 +606,11 @@ export function createFoundation(options: FoundationOptions = {}): Foundation {
         entitlement: ent
           ? { ...ent, effectiveStatus: entitlementStatus(ent, config, now) }
           : { effectiveStatus: 'none' },
-        freemium: onFreemium ? { includedAnalyses: FREEMIUM_INCLUDED_ANALYSES, resetsAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString() } : null,
-        usage,
+        freemium: onFreemium ? { includedAnalyses: FREEMIUM_INCLUDED_ANALYSES + bonus, resetsAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString() } : null,
+        usage: { ...usage, bonusAnalyses: bonus },
         // Own plan's usage allowances only. No plan catalog or pricing here.
         allowances: plan
-          ? { includedAnalyses: ent?.planId === 'test_cohort' ? 20 : plan.includedAnalyses, includedSerpapiLookups: ent?.planId === 'test_cohort' ? 0 : plan.includedSerpapiLookups }
+          ? { includedAnalyses: (ent?.planId === 'test_cohort' ? TEST_COHORT_INCLUDED_ANALYSES : plan.includedAnalyses) + (onFreemium ? 0 : bonus), includedSerpapiLookups: ent?.planId === 'test_cohort' ? 0 : plan.includedSerpapiLookups }
           : null,
       },
     });

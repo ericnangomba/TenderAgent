@@ -110,10 +110,10 @@ function base32Encode(buf) {
   return out;
 }
 function base32Decode(s) {
-  const clean2 = s.toUpperCase().replace(/[^A-Z2-7]/g, "");
+  const clean3 = s.toUpperCase().replace(/[^A-Z2-7]/g, "");
   let bits = 0, value = 0;
   const out = [];
-  for (const ch of clean2) {
+  for (const ch of clean3) {
     value = value << 5 | B32_ALPHABET.indexOf(ch);
     bits += 5;
     if (bits >= 8) {
@@ -162,9 +162,9 @@ __export(mfa_exports, {
   startEnrollment: () => startEnrollment,
   verifySecondFactor: () => verifySecondFactor
 });
-import { createHash as createHash2, randomBytes as randomBytes4 } from "node:crypto";
+import { createHash as createHash3, randomBytes as randomBytes4 } from "node:crypto";
 function hashRecoveryCode(code) {
-  return createHash2("sha256").update(code.trim().toLowerCase()).digest("hex");
+  return createHash3("sha256").update(code.trim().toLowerCase()).digest("hex");
 }
 function generateRecoveryCodes(count = 8) {
   return Array.from({ length: count }, () => {
@@ -406,6 +406,325 @@ function redactPii(text) {
   return text.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[CONFIDENTIAL_POPIA_REDACTED]").replace(/\+27[ -]?\d{2}[ -]?\d{3}[ -]?\d{4}|\b0\d{9}\b|\b0\d{2} \d{3} \d{4}\b/g, "[CONFIDENTIAL_POPIA_REDACTED]").replace(/\b4\d{9}\b/g, "[CONFIDENTIAL_POPIA_REDACTED]").replace(/\b(?:\d[ -]*?){13,16}\b/g, "[CONFIDENTIAL_POPIA_REDACTED]");
 }
 
+// src/lib/utils/tenderPack.ts
+var clean = (s) => s.replace(/\s+/g, " ").replace(/[\u2013\u2014]/g, "-").trim();
+var lines = (t) => t.split(/\r?\n/).map((l) => l.replace(/\s+$/g, ""));
+var trunc = (s, n = 160) => s.length > n ? s.slice(0, n - 1) + "..." : s;
+var KNOWN = {
+  "SBD 1": "Invitation to Bid",
+  "SBD 2": "Tax Clearance / Tax Compliance Status",
+  "SBD 3.1": "Pricing Schedule (firm prices)",
+  "SBD 3.2": "Pricing Schedule (non-firm prices)",
+  "SBD 3.3": "Pricing Schedule (professional services)",
+  "SBD 4": "Declaration of Interest",
+  "SBD 6.1": "Preference Points Claim Form",
+  "SBD 6.2": "Local Production and Content",
+  "SBD 7.1": "Contract Form (purchase of goods)",
+  "SBD 7.2": "Contract Form (rendering of services)",
+  "SBD 8": "Declaration of Bidder's Past Supply Chain Management Practices",
+  "SBD 9": "Certificate of Independent Bid Determination",
+  "MBD 1": "Invitation to Bid",
+  "MBD 2": "Tax Clearance Requirements",
+  "MBD 3.1": "Pricing Schedule (firm prices)",
+  "MBD 3.2": "Pricing Schedule (non-firm prices)",
+  "MBD 3.3": "Pricing Schedule (professional services)",
+  "MBD 4": "Declaration of Interest",
+  "MBD 5": "Declaration for Procurement above R10 million",
+  "MBD 6.1": "Preference Points Claim Form",
+  "MBD 6.2": "Local Production and Content",
+  "MBD 7.1": "Contract Form (purchase of goods)",
+  "MBD 7.2": "Contract Form (rendering of services)",
+  "MBD 8": "Declaration of Bidder's Past Supply Chain Management Practices",
+  "MBD 9": "Certificate of Independent Bid Determination"
+};
+var FORM_LINE = /^\s*((?:PART|FORM)[\s-]+[A-Z]\d?\b|(?:SCHEDULE|ANNEXURE|APPENDIX)[\s-]+[A-Z0-9]{1,2}\b|(?:SBD|MBD)\s*\d(?:\.\d)?)\s*[:.\-]?\s+(.{4,140})$/;
+function normCode(c) {
+  const m = c.match(/^(SBD|MBD)\s*(\d(?:\.\d)?)$/i);
+  if (m) return `${m[1].toUpperCase()} ${m[2]}`;
+  return clean(c).toUpperCase().replace(/^(PART|FORM|ANNEXURE|SCHEDULE|APPENDIX)[\s-]+/, "$1 ").replace(/^(PART|FORM|ANNEXURE|SCHEDULE|APPENDIX)(?=[A-Z0-9])/, "$1 ");
+}
+function actionFor(title) {
+  const t = title.toLowerCase();
+  if (/previous experience|current projects/.test(t)) return "List your projects with client, value and contact person; attach reference letters";
+  if (/key personnel|project structure/.test(t)) return "Name the people and roles; attach CVs and qualifications";
+  if (/sub ?contractors/.test(t)) return 'List any subcontractors, or write "none"';
+  if (/addenda/.test(t)) return "List every addendum you received and sign";
+  if (/resolution|authority/.test(t)) return "Attach the signed resolution or authority";
+  if (/litigation/.test(t)) return "Declare any past or pending cases, sign and date";
+  if (/infrastructure|resources/.test(t)) return "List your equipment and resources";
+  if (/pric|rates\b|bill of quant|tender offer/.test(t)) return "Fill in your prices and sign";
+  if (/preference|specific goals|points claim/.test(t)) return "Tick the claims you qualify for and attach proof for each";
+  if (/tax/.test(t)) return "Complete; attach your SARS tax compliance status (TCS PIN or letter)";
+  if (/b-?bbee|affidavit/.test(t)) return "Attach your B-BBEE certificate or sworn affidavit";
+  if (/declaration|conflict|interest|past supply|independent bid|authority of signatory|popi|consent|questionnaire/.test(t)) return "Complete every field, sign and date";
+  if (/invitation|offer|contract form|terms and conditions/.test(t)) return "Complete your details, sign and date";
+  if (/reference|bank|credit|utility|account/.test(t)) return "Complete and attach the proof asked for";
+  return "Complete and sign";
+}
+var DOCS = [
+  { name: "SARS Tax Compliance Status (TCS) PIN or tax clearance", re: /tax compliance (?:status|pin)|tcs pin|tax clearance|good standing regarding tax/i, what: "The SARS letter or PIN that shows your tax affairs are in order. Get it on SARS eFiling; the municipality checks it online.", group: "statutory", action: "Attach the TCS PIN or letter; make sure it is valid on the closing date" },
+  { name: "Central Supplier Database (CSD) registration report", re: /\bCSD\b|central supplier database|MAAA\d/i, what: "Your registration on National Treasury's supplier database. Print the summary report from the CSD website; some tenders want it under a month old.", group: "statutory", action: "Attach a current CSD summary report showing your MAAA number" },
+  { name: "B-BBEE certificate or sworn affidavit", re: /b-?bbee|broad[- ]based black economic|sworn affidavit/i, what: "Proof of your B-BBEE level. EMEs and QSEs usually use a sworn affidavit signed in front of a commissioner of oaths; larger firms use a verified certificate.", group: "statutory", action: "Attach a valid certificate or a signed, commissioned affidavit" },
+  { name: "Company registration documents (CIPC)", re: /\bCIPC\b|company registration (?:certificate|documents)|registration certificate/i, what: "Your CIPC registration certificate (CoR14.3) or CK documents, proving the company exists.", group: "statutory", action: "Attach certified copies" },
+  { name: "Certified ID copies of directors / members", re: /certified (?:copies? of )?(?:id|identity)|identity documents? of (?:directors|members)/i, what: "Copies of the directors' or members' ID documents, stamped as true copies by a commissioner of oaths or police station.", group: "statutory", action: "Attach certified copies (check the date limit in the tender)" },
+  { name: "CIDB registration / contractor grading", re: /\bCIDB\b/i, what: "Your Construction Industry Development Board grading. Needed for construction and engineering work; shows the grade and class of work you may bid for.", group: "statutory", action: "Attach your CIDB registration showing the grade and class asked for" },
+  { name: "COIDA letter of good standing", re: /COIDA|compensation (?:commissioner|fund)|letter of good standing/i, what: "A letter from the Compensation Fund showing you are registered and paid up, so injured workers are covered.", group: "statutory", action: "Attach a valid letter of good standing" },
+  { name: "Proof of municipal rates and services account", re: /municipal (?:utility|rates|services) account|rates and taxes|proof of residence/i, what: "A recent municipal account for your business premises, or a lease or landlord letter, showing you are not in arrears.", group: "statutory", action: "Attach a recent statement (not in arrears) or the lease / letter from the landlord" },
+  { name: "Bank letter / bank details and credit rating", re: /bank (?:letter|details|rating|confirmation)|credit rating|financial references/i, what: "A letter from your bank confirming your account and standing, sometimes with a credit rating.", group: "statutory", action: "Attach a recent letter from your bank" },
+  { name: "Proof of similar experience / reference letters", re: /reference letters?|proof of (?:similar )?experience|track record|completion certificates?/i, what: "Signed letters from past clients that confirm what you delivered, when and for how much.", group: "technical", action: "Attach signed letters from previous clients with contact details" },
+  { name: "Curricula vitae and qualifications of key staff", re: /curricul[au]m vitae|\bCVs?\b|key (?:personnel|staff|positions)/i, what: "Detailed CVs for the people you will use, with their qualifications and years of experience.", group: "technical", action: "Attach CVs with certified qualifications for the people named" },
+  { name: "Valid professional registration (e.g. PSIRA, ECSA, SACPCMP)", re: /PSIRA|\bECSA\b|SACPCMP|SACAP|professional registration/i, what: "Proof that the people named are registered with their professional body.", group: "statutory", action: "Attach current registration proof for the body named in the tender" },
+  { name: "Joint venture / consortium agreement", re: /joint venture agreement|consortium agreement/i, what: "The signed agreement between the partners, if you bid together.", group: "statutory", action: "Attach the signed agreement if you bid as a joint venture" },
+  { name: "Site meeting / briefing session attendance certificate", re: /compulsory (?:site )?(?:briefing|meeting)|compulsory clarification|site (?:inspection|meeting) certificate/i, what: "Proof you attended the compulsory briefing. Usually the signed attendance register or a certificate from the municipality.", group: "other", action: "Attend and get the attendance certificate signed; without it the bid can be disqualified" },
+  { name: "Insurance, safety or health-and-safety documents", re: /health and safety plan|OHS|safety file|insurance cover|public liability/i, what: "Safety plans or insurance cover the tender asks for.", group: "other", action: "Attach what the tender names" },
+  { name: "Methodology / technical proposal", re: /methodology|technical proposal|technical (?:response|submission)|work programme|programme of work/i, what: "Your written plan for doing the work.", group: "technical", action: "Write this response, following the tender's evaluation criteria" }
+];
+function sentenceAround(all, re) {
+  const hits = all.filter((l) => re.test(l) && l.trim().length > 12 && l.trim().length < 220);
+  hits.sort((a, b) => a.trim().length - b.trim().length);
+  const hit = hits.find((l) => !/means|means the|definition|“|"/.test(l)) || hits[0];
+  return hit ? trunc(clean(hit)) : "";
+}
+function parseIndex(all) {
+  const start = all.findIndex((l) => /^\s*(?:INDEX|TABLE OF CONTENTS|CONTENTS|LIST OF RETURNABLE (?:DOCUMENTS|SCHEDULES))\s*$/i.test(l));
+  if (start < 0) return [];
+  const out = [];
+  let misses = 0;
+  for (let i = start + 1; i < Math.min(all.length, start + 80); i++) {
+    const l = all[i];
+    if (!l.trim()) continue;
+    const m = l.match(/^\s*(\d{1,2}(?:\.\d{1,2})?(?:\s*&\s*\d{1,2}(?:\.\d{1,2})?)?)\s+(.{5,120}?)\s+(\d{1,3})\s*$/);
+    if (m) {
+      out.push({ number: clean(m[1]), description: clean(m[2]), page: m[3] });
+      misses = 0;
+    } else if (/^\s*Description\s+Page\s*$/i.test(l)) continue;
+    else if (++misses > 2) break;
+  }
+  return out.length >= 3 ? out : [];
+}
+function pickTitle(all, text) {
+  const labelled = all.findIndex((l) => /^\s*(?:PROJECT NAME|TENDER DESCRIPTION|DESCRIPTION OF (?:THE )?(?:BID|TENDER|SERVICES?)|BID DESCRIPTION|TITLE)\s*[:\-]/i.test(l));
+  if (labelled >= 0) {
+    const parts = [all[labelled].replace(/^[^:\-]*[:\-]\s*/, "")];
+    for (let i = labelled + 1; i < Math.min(all.length, labelled + 5); i++) {
+      const l = all[i].trim();
+      if (!l || /^[A-Z ]{3,30}\s*[:]/.test(l)) break;
+      parts.push(l);
+    }
+    const t = clean(parts.join(" "));
+    if (t.length >= 8) return trunc(t, 260);
+  }
+  const head2 = all.slice(0, 25).map((l) => l.trim()).filter(Boolean);
+  const proj = head2.findIndex((l) => /^PROJECT NO[:.]/i.test(l));
+  if (proj >= 0) {
+    const t = clean(head2.slice(proj + 1, proj + 3).filter((l) => /^[A-Z0-9 ,&()\-/']{8,}$/.test(l)).join(" "));
+    if (t.length >= 8) return trunc(t, 260);
+  }
+  void text;
+  return void 0;
+}
+function pickReference(all) {
+  for (const l of all.slice(0, 80)) {
+    const m = l.match(/(?:BID|TENDER|RFQ|RFP|PROJECT|CONTRACT|QUOTATION)\s*(?:NO|NUMBER|REF(?:ERENCE)?)\.?\s*[:#]?\s*([A-Z0-9][A-Z0-9/ .\-_]{3,40}?)(?:\s{2,}|$)/i);
+    if (m && /\d/.test(m[1])) return clean(m[1]).replace(/[.,;:]+$/, "");
+  }
+  return void 0;
+}
+function pickIssuer(all) {
+  const head2 = all.slice(0, 120).join("\n");
+  const re = /\b((?:[A-Z][A-Za-z'.-]+\s+){1,4}(?:Local Municipality|District Municipality|Metropolitan Municipality|Municipality|Metro|Department of [A-Z][A-Za-z ]{2,40}|Provincial Government|Water Board|Development Agency|SOC Ltd))\b/g;
+  const counts = /* @__PURE__ */ new Map();
+  for (const m of head2.matchAll(re)) {
+    const n2 = clean(m[1]).replace(/^(?:The|Of|For|To)\s+/i, "");
+    if (/^(?:Any|Other|The)\b/i.test(n2)) continue;
+    counts.set(n2, (counts.get(n2) || 0) + 1);
+  }
+  const upper = head2.match(/\b((?:[A-Z]{2,}\s+){1,4}(?:LOCAL MUNICIPALITY|DISTRICT MUNICIPALITY|METROPOLITAN MUNICIPALITY|MUNICIPALITY))\b/);
+  if (upper && !counts.size) return clean(upper[1]).toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+  if (upper) {
+    const k = clean(upper[1]).toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
+    counts.set(k, (counts.get(k) || 0) + 2);
+  }
+  let best;
+  let n = 0;
+  for (const [k, v] of counts) if (v > n) {
+    best = k;
+    n = v;
+  }
+  return best;
+}
+function analyseTechnical(all, flat, documents) {
+  const criteria = [];
+  const seenC = /* @__PURE__ */ new Set();
+  const add = (name, pts) => {
+    const n = clean(name).replace(/^[\W\d]+/, "").replace(/[:.]+$/, "");
+    if (n.length < 4 || n.length > 70 || !pts || pts > 100 || /^total|^sub-?total|points|^price|^specific goals/i.test(n) || seenC.has(n.toLowerCase())) return;
+    seenC.add(n.toLowerCase());
+    criteria.push({ name: n, points: pts });
+  };
+  for (const l of all) {
+    const m = l.match(/^\s*(.{4,80}?)\s*\(\s*max(?:imum)?\.?\s*(?:points?|marks?)?\s*(?:obtainable|available|allocated)?\s*[:=]?\s*(\d{1,3})\s*\)/i);
+    if (m) add(m[1], Number(m[2]));
+  }
+  if (!criteria.length) {
+    const i = all.findIndex((l) => /responsiveness in relation to points|functionality (?:criteria|evaluation|score)|evaluation of functionality|technical (?:evaluation|criteria|scoring)/i.test(l));
+    if (i >= 0) for (const l of all.slice(i + 1, i + 14)) {
+      const m = l.match(/^\s*([A-Za-z][A-Za-z &/,'-]{3,60}?)\s{2,}(\d{1,3})\s*$/);
+      if (m) add(m[1], Number(m[2]));
+    }
+  }
+  const th = flat.match(/(?:minimum|at least|obtain|score)[^.\n]{0,40}?(\d{2,3})\s*(?:points|%|percent)?\s*(?:out of|of|\/)\s*(?:the\s*)?(?:a\s*)?(?:maximum\s*(?:of\s*)?)?(\d{2,3})\s*(?:points|marks)?/i);
+  const th2 = flat.match(/minimum (?:functionality )?(?:threshold|score|of)[^.\n]{0,30}?(\d{2,3})\s*(%|points)/i);
+  const threshold = th ? `at least ${th[1]} of ${th[2]} points` : th2 ? `at least ${th2[1]} ${th2[2]}` : void 0;
+  const requirements = [];
+  const seenR = /* @__PURE__ */ new Set();
+  for (const l of all) {
+    const t = clean(l);
+    if (t.length < 25 || t.length > 200 || seenR.size >= 10) continue;
+    if (!/bid box|by hand|preference point|tender box|sealed|envelope/i.test(t) && /(?:must|shall|are required to|should)\s+(?:be\s+)?(?:submit|attach|provide|include|supply|demonstrate|show|detail|describe|indicate)/i.test(t) && /method|experience|staff|personnel|equipment|plant|programme|proposal|cv|qualification|reference|plan|team|capacity|resources|competen/i.test(t)) {
+      const k = t.toLowerCase().slice(0, 50);
+      if (!seenR.has(k)) {
+        seenR.add(k);
+        requirements.push({ text: trunc(t, 170), source: trunc(t, 170) });
+      }
+    }
+  }
+  const has = (re) => documents.some((d) => re.test(d.name)) || re.test(flat);
+  const contents = [];
+  const hasAny = criteria.length > 0 || requirements.length > 0 || has(/Methodology|methodology|work programme/);
+  if (hasAny) {
+    contents.push("1. Cover page, tender number and index");
+    contents.push("2. Company profile and understanding of the scope");
+    let n = 3;
+    if (criteria.length) for (const c of criteria) contents.push(`${n++}. ${c.name} (${c.points} points)`);
+    else {
+      if (has(/methodology|Methodology/)) contents.push(`${n++}. Methodology and approach`);
+      if (has(/work programme|programme of work/i)) contents.push(`${n++}. Work programme and timeline`);
+      if (documents.some((d) => /Curricula/.test(d.name))) contents.push(`${n++}. Team, CVs and qualifications`);
+      if (documents.some((d) => /Proof of similar/.test(d.name))) contents.push(`${n++}. Experience and reference letters`);
+    }
+    contents.push(`${n++}. Health, safety and quality arrangements (if the tender asks)`);
+    contents.push(`${n}. Annexures: certificates, CVs, reference letters`);
+  }
+  return { threshold, criteria, requirements, contents };
+}
+var slug = (t) => t.normalize("NFKD").replace(/[^\x00-\x7F]/g, "").replace(/&/g, "and").replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48).replace(/_+$/, "");
+function buildToc(forms, documents, technical, index) {
+  const items = [];
+  if (index.length) {
+    for (const e of index) items.push({ title: e.description, section: `Tender section ${e.number}` });
+    for (const d of documents.filter((d2) => d2.group === "statutory")) items.push({ title: d.name, section: "Statutory documents" });
+  } else {
+    items.push({ title: "Cover page and contents", section: "Front" });
+    for (const f of forms.filter((f2) => !/pric|bill of quant/i.test(f2.title))) items.push({ title: `${f.code} ${f.title}`, section: "Forms" });
+    for (const d of documents.filter((d2) => d2.group === "statutory")) items.push({ title: d.name, section: "Statutory documents" });
+    if (technical.contents.length || documents.some((d) => d.group === "technical")) items.push({ title: "Technical proposal", section: "Technical proposal" });
+    for (const f of forms.filter((f2) => /pric|bill of quant/i.test(f2.title))) items.push({ title: `${f.code} ${f.title}`, section: "Price" });
+    for (const d of documents.filter((d2) => d2.group === "other")) items.push({ title: d.name, section: "Other" });
+  }
+  const seen = /* @__PURE__ */ new Set();
+  return items.filter((i) => {
+    const k = i.title.toLowerCase();
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  }).map((it, i) => {
+    const no = String(i + 1).padStart(2, "0");
+    const title = it.title.replace(/\s+/g, " ").trim();
+    const nice = title.length > 70 ? title.slice(0, 69) + "..." : title;
+    return { no, title: nice, section: it.section, folder: `${no}_${slug(title)}` };
+  });
+}
+function analyseTenderPack(text) {
+  const all = lines(text);
+  const flat = all.join("\n");
+  const forms = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const l of all) {
+    const m = l.match(FORM_LINE);
+    if (!m) continue;
+    const code = normCode(m[1]);
+    let title = clean(m[2]).replace(/\s+\d{1,3}$/, "");
+    if (/^(?:IS|ARE|MUST|SHALL|MAY|WILL|OF|TO|THE|AND)\b/i.test(title) && !/^[A-Z ]+$/.test(title)) continue;
+    if (title.length < 4 || seen.has(code) || /^[(\d]/.test(title)) continue;
+    const letters = title.replace(/[^A-Za-z]/g, "");
+    if (letters.length < 4 || letters.replace(/[^A-Z]/g, "").length / letters.length < 0.7) continue;
+    if (/^(?:SBD|MBD)/.test(code) && !KNOWN[code]) continue;
+    if (/^(?:SBD|MBD)/.test(code) && /^(?:IS|ARE|MUST|SHALL)\b/i.test(title)) continue;
+    seen.add(code);
+    forms.push({ code, title: trunc(title, 110), action: actionFor(title), source: trunc(clean(l)) });
+  }
+  for (const m of flat.matchAll(/\b(SBD|MBD)\s*(\d(?:\.\d)?)\b/gi)) {
+    const code = `${m[1].toUpperCase()} ${m[2]}`;
+    if (seen.has(code) || !KNOWN[code]) continue;
+    seen.add(code);
+    const ctx = all.find((l) => new RegExp(`\\b${m[1]}\\s*${m[2].replace(".", "\\.")}\\b`, "i").test(l)) || "";
+    forms.push({ code, title: KNOWN[code], action: actionFor(KNOWN[code]), source: trunc(clean(ctx)) });
+  }
+  const documents = [];
+  for (const d of DOCS) {
+    const src = sentenceAround(all, d.re);
+    if (src) documents.push({ name: d.name, what: d.what, group: d.group, action: d.action, source: src });
+  }
+  const tenderIndex = parseIndex(all);
+  const howToSubmit = [];
+  const addIf = (re, label) => {
+    const s = sentenceAround(all, re);
+    if (s && !howToSubmit.includes(s)) howToSubmit.push(label ? `${label}: ${s}` : s);
+  };
+  const closing = (flat.match(/CLOSING\s*(?:DATE|DATE AND TIME)?\s*[:\-]\s*([^\n]{4,50})/i)?.[1] || "").replace(/\s*CLOSING TIME.*$/i, "").trim();
+  const time = (flat.match(/CLOSING TIME\s*[:\-]\s*(?:at\s*)?([0-9]{1,2}[H:.]?[0-9]{0,2})/i)?.[1] || "").trim();
+  const closingFull = closing ? clean(`${closing}${time && !closing.includes(time) ? " at " + time : ""}`) : void 0;
+  addIf(/tender box|bid box|deposited in|deposit(?:ed)? (?:your|the) (?:bid|tender)/i, "Where");
+  addIf(/sealed envelope/i, "How");
+  addIf(/late[,\s].{0,40}(?:not|will not) be (?:accepted|considered)|no late/i, "Late bids");
+  addIf(/initial each|initial every|initialled/i, "Pages");
+  addIf(/original and \w+ cop|(?:one|two|three|\d) (?:\(\d\) )?(?:hard )?cop(?:y|ies)/i, "Copies");
+  addIf(/compulsory (?:site )?(?:briefing|meeting)|compulsory clarification/i, "Briefing");
+  addIf(/document fee|tender fee|non-refundable/i, "Fee");
+  const technical = analyseTechnical(all, flat, documents);
+  const thin = forms.length === 0 && documents.length < 2 && tenderIndex.length === 0;
+  const filingOrder = [];
+  if (tenderIndex.length) {
+    for (const e of tenderIndex) filingOrder.push(`${e.number}  ${e.description}${e.page ? ` (page ${e.page})` : ""}`);
+  } else {
+    const partA = forms.filter((f) => /^(?:SBD|MBD)\s*(?:1|2|3|4|5|6|7|8|9)/.test(f.code) || /^(?:PART|FORM)/.test(f.code));
+    if (partA.length) {
+      filingOrder.push("Part 1: Forms to complete and sign, in the tender's order");
+      for (const f of partA) filingOrder.push(`   ${f.code}  ${f.title}`);
+    }
+    const attach = documents.filter((d) => !/Methodology/.test(d.name));
+    if (attach.length) {
+      filingOrder.push("Part 2: Compliance documents to attach");
+      for (const d of attach) filingOrder.push(`   ${d.name}`);
+    }
+    if (documents.some((d) => /Methodology/.test(d.name))) filingOrder.push("Part 3: Technical response (methodology, work programme, team, experience)");
+    if (forms.some((f) => /pric|schedule|bill/i.test(f.title))) filingOrder.push("Part 4: Price schedule");
+    if (filingOrder.length) filingOrder.unshift("Suggested order, built from what this document asks for. The tender's own instructions govern.");
+  }
+  const summary = [];
+  if (forms.length) summary.push(`${forms.length} form${forms.length === 1 ? "" : "s"} to complete and sign.`);
+  if (documents.length) summary.push(`${documents.length} document${documents.length === 1 ? "" : "s"} to attach.`);
+  if (technical.threshold) summary.push(`Technical score needed to stay in: ${technical.threshold}.`);
+  if (closingFull) summary.push(`Closes ${closingFull}.`);
+  if (thin) summary.push("Very little here. This looks like a cover page, advert or blank form, not the full tender. Upload the complete tender document.");
+  return {
+    technical,
+    filingToc: buildToc(forms, documents, technical, tenderIndex),
+    title: pickTitle(all, flat),
+    reference: pickReference(all),
+    issuer: pickIssuer(all),
+    closing: closingFull,
+    forms,
+    documents,
+    tenderIndex,
+    howToSubmit,
+    filingOrder,
+    summary,
+    thin
+  };
+}
+
 // src/lib/utils/skeletonGenerator.ts
 function generateBidResponseSkeleton(tenderData, companyProfile) {
   const PLACEHOLDERS = {
@@ -625,14 +944,16 @@ async function extractTextFromPdf(data) {
     const deptMatch = cleanText.match(/(?:ISSUING AUTHORITY|ORGAN OF STATE|DEPARTMENT|MUNICIPALITY|ENTITY|AGENCY)[:\s]+([^\n\r]{4,80})/i) || cleanText.match(/\b(Small Enterprise Development Agency|SEDA|National Treasury|SANRAL|City of Cape Town|Drakenstein Municipality|Western Cape Government|PRASA|Eskom)\b/i);
     const dateMatch = cleanText.match(/(?:CLOSING DATE|DEADLINE|CLOSES)[:\s]+([0-9]{1,2}[\s\/\-][A-Za-z0-9]+[\s\/\-][0-9]{2,4})/i) || cleanText.match(/([0-9]{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+202[4-9])/i);
     const titleCandidate = cleanText.split("\n").map((line) => line.trim()).filter((line) => line.length > 15 && !line.startsWith("%") && !line.includes("Page ") && !line.includes("www."))[0] || "South African Public Sector RFP Document";
+    const pack = analyseTenderPack(cleanText);
+    const looseRef = refMatch ? refMatch[1].trim() : void 0;
     return {
       success: true,
       text: cleanText,
       pageCount,
-      referenceGuess: refMatch ? refMatch[1].trim() : void 0,
-      issuingDeptGuess: deptMatch ? (deptMatch[1] || deptMatch[0]).trim() : void 0,
+      referenceGuess: pack.reference || (looseRef && /\d/.test(looseRef) ? looseRef : void 0),
+      issuingDeptGuess: pack.issuer || (deptMatch ? (deptMatch[1] || deptMatch[0]).trim() : void 0),
       closingDateGuess: dateMatch ? dateMatch[1].trim() : void 0,
-      titleGuess: titleCandidate.slice(0, 120)
+      titleGuess: (pack.title || titleCandidate).slice(0, 120)
     };
   } catch (err) {
     console.error("[DocumentParser] PDF parsing error:", err);
@@ -881,8 +1202,8 @@ ${rawText.slice(0, 1e4)}`;
       if (/\d/.test(candidate) && candidate.length >= 4) extractedRef = candidate;
     }
   }
-  const lines = rawText.split("\n").map((l) => l.trim()).filter(Boolean);
-  let title = lines.find((l) => /SUPPLY|PROVISION|MAINTENANCE|REHABILITATION|APPOINTMENT|SERVICES/i.test(l)) || lines[0] || "South African Public Sector RFP";
+  const lines2 = rawText.split("\n").map((l) => l.trim()).filter(Boolean);
+  let title = lines2.find((l) => /SUPPLY|PROVISION|MAINTENANCE|REHABILITATION|APPOINTMENT|SERVICES/i.test(l)) || lines2[0] || "South African Public Sector RFP";
   title = title.replace(/^(?:BID|TENDER|NOTICE|DESCRIPTION)\s*[:.-]?\s*/i, "").replace(/\s*(?:BID|TENDER|REF(?:ERENCE)?)\s*(?:NUMBER|NOTICE|NO)?\s*[:#-].*$/i, "").trim().slice(0, 140);
   let department = "Organ of State / Public Entity (South Africa)";
   const issuerCtx = rawText.match(/([A-Z][A-Za-z0-9 .&'()-]{2,90}?(?:Municipality|Municipal District|Metro|Metropolitan Municipality|Department|Authority|Agency|Board|University|College|Treasury|Government|SANRAL|Eskom|PRASA|Transnet|SITA|SOC Ltd))\)?\s+invites\s+(?:bids|tenders)/i) || rawText.match(/(?:issued\s+by|organ\s+of\s+state|issuing\s+(?:department|organ|entity))\s*[:\u2013-]?\s*([A-Z][A-Za-z0-9 .&'()-]{2,90})/i);
@@ -1057,10 +1378,13 @@ async function executeRfpPipeline({
     bbbeeRequired: extractedData.checklist?.bbbee ?? false,
     cidbGrading: extractedData.cidbGrading || null
   });
+  const pack = analyseTenderPack(sanitizedText);
+  const ruleBased = extractedData.title === void 0 || /rule-based/i.test(modelUsedName || "");
   const tenderDoc = {
-    title: extractedData.title || "South African Public Sector RFP",
-    referenceNumber: extractedData.referenceNumber || referenceId,
-    issuingDepartment: extractedData.issuingDepartment || "Organ of State",
+    title: ruleBased && pack.title || extractedData.title || "South African Public Sector RFP",
+    referenceNumber: (ruleBased && pack.reference && (!extractedData.referenceNumber || extractedData.referenceNumber === referenceId) ? pack.reference : "") || extractedData.referenceNumber || referenceId,
+    issuingDepartment: (ruleBased && pack.issuer && (!extractedData.issuingDepartment || /^Organ of State/i.test(extractedData.issuingDepartment) || !sanitizedText.slice(0, 4e3).includes(extractedData.issuingDepartment)) ? pack.issuer : "") || extractedData.issuingDepartment || "Organ of State",
+    submissionPack: pack,
     ...extractedData.closingDate && !isNaN(Date.parse(extractedData.closingDate)) ? { closingDate: new Date(extractedData.closingDate) } : {},
     cidbGradingRequired: extractedData.cidbGrading,
     estimatedBudget: extractedData.estimatedBudget || "Not Specified",
@@ -1106,6 +1430,132 @@ async function executeRfpPipeline({
 // server.ts
 init_fieldCrypto();
 
+// src/lib/server/tenderRequirements.ts
+var MAX_TENANT_READINGS = 50;
+var REQUIRED_FLAGS = [
+  "csdRequired",
+  "sarsPinRequired",
+  "bbbeeRequired",
+  "coidaRequired",
+  "compulsoryBriefing",
+  "subcontracting30Percent"
+];
+function requirementsFromRecord(record, readAt) {
+  const checklist = record?.extractedComplianceChecklist;
+  if (!checklist || typeof checklist !== "object" || Array.isArray(checklist)) return null;
+  const asked = REQUIRED_FLAGS.some((flag) => checklist[flag] === true) || Array.isArray(checklist.additionalDocuments) && checklist.additionalDocuments.length > 0;
+  if (!asked) return null;
+  const cidb = typeof record?.cidbGradingRequired === "string" ? record.cidbGradingRequired.trim() : "";
+  return {
+    extractedComplianceChecklist: checklist,
+    ...cidb ? { cidbGradingRequired: cidb } : {},
+    requirementsReadAt: readAt.toISOString()
+  };
+}
+function usableReading(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+  const checklist = entry.extractedComplianceChecklist;
+  if (!checklist || typeof checklist !== "object" || Array.isArray(checklist)) return null;
+  const readAt = typeof entry.requirementsReadAt === "string" ? entry.requirementsReadAt : "";
+  if (!readAt || Number.isNaN(Date.parse(readAt))) return null;
+  const cidb = typeof entry.cidbGradingRequired === "string" ? entry.cidbGradingRequired.trim() : "";
+  return {
+    extractedComplianceChecklist: checklist,
+    ...cidb ? { cidbGradingRequired: cidb } : {},
+    requirementsReadAt: readAt
+  };
+}
+function sanitizeReadings(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const out = {};
+  for (const [tenantId, entry] of Object.entries(input)) {
+    if (!tenantId || !tenantId.trim()) continue;
+    const reading = usableReading(entry);
+    if (reading) out[tenantId] = reading;
+  }
+  return Object.keys(out).length ? out : null;
+}
+function pruneReadings(map) {
+  const entries = Object.entries(map);
+  if (entries.length <= MAX_TENANT_READINGS) return map;
+  entries.sort((a, b) => Date.parse(b[1].requirementsReadAt) - Date.parse(a[1].requirementsReadAt));
+  return Object.fromEntries(entries.slice(0, MAX_TENANT_READINGS));
+}
+function requirementsForTenant(tender, tenantId) {
+  if (!tenantId || !tender || typeof tender !== "object") return null;
+  const map = sanitizeReadings(tender.requirementsByTenant);
+  return map ? map[tenantId] || null : null;
+}
+function tenderForTenant(tender, tenantId) {
+  if (!tender || typeof tender !== "object") return tender;
+  const { requirementsByTenant: _readings, ...rest } = tender;
+  const publicPart = typeof rest.requirementsReadAt === "string" ? (() => {
+    const { extractedComplianceChecklist: _c, requirementsReadAt: _r, requirementsKnown: _k, ...clean3 } = rest;
+    return clean3;
+  })() : rest;
+  const mine = requirementsForTenant(tender, tenantId);
+  if (!mine) {
+    return rest.requirementsReadAt ? { ...publicPart, requirementsKnown: false } : publicPart;
+  }
+  return {
+    ...publicPart,
+    extractedComplianceChecklist: mine.extractedComplianceChecklist,
+    ...mine.cidbGradingRequired ? { cidbGradingRequired: mine.cidbGradingRequired } : {},
+    requirementsReadAt: mine.requirementsReadAt,
+    requirementsKnown: true
+  };
+}
+async function recordTenderRequirements(store, archive, referenceNumber, tenantId, record, now = /* @__PURE__ */ new Date()) {
+  const ref = typeof referenceNumber === "string" ? referenceNumber.trim() : "";
+  const tenant = typeof tenantId === "string" ? tenantId.trim() : "";
+  if (!ref || !tenant) return false;
+  const requirements = requirementsFromRecord(record, now);
+  if (!requirements) return false;
+  const hit = Array.from(store.entries()).find(
+    ([, tender]) => tender && !tender.tenantId && tender.referenceNumber === ref
+  );
+  if (!hit) return false;
+  const [key, existing] = hit;
+  const readings = {
+    ...sanitizeReadings(existing.requirementsByTenant) || {},
+    [tenant]: requirements
+  };
+  const updated = { ...existing, requirementsByTenant: pruneReadings(readings), requirementsKnown: false };
+  store.set(key, updated);
+  if (archive) {
+    try {
+      await archive.upsert([updated]);
+    } catch (err) {
+      console.error(`[tender-feed] could not keep the requirements for ${ref}: ${String(err?.message || err)}`);
+    }
+  }
+  return true;
+}
+async function forgetTenantReadings(store, archive, tenantId) {
+  const tenant = typeof tenantId === "string" ? tenantId.trim() : "";
+  if (!tenant) return 0;
+  let changed = 0;
+  for (const [key, tender] of Array.from(store.entries())) {
+    const readings = tender?.requirementsByTenant;
+    if (!readings || typeof readings !== "object" || !(tenant in readings)) continue;
+    const next = { ...readings };
+    delete next[tenant];
+    const updated = { ...tender };
+    if (Object.keys(next).length) updated.requirementsByTenant = next;
+    else delete updated.requirementsByTenant;
+    store.set(key, updated);
+    changed += 1;
+  }
+  if (archive) {
+    try {
+      changed += await archive.removeTenantReadings(tenant);
+    } catch (err) {
+      console.error(`[tender-feed] could not remove a deleted account's stored readings: ${String(err?.message || err)}`);
+    }
+  }
+  return changed;
+}
+
 // src/lib/server/ocdsSync.ts
 var OCDS_BASE = "https://ocds-api.etenders.gov.za/api/OCDSReleases";
 var OCDS_SOURCE_LABEL = "National Treasury eTenders open data (ocds-api.etenders.gov.za)";
@@ -1115,12 +1565,38 @@ var OCDS_KEY_PREFIX = "ocds:";
 function createFeedStatus() {
   return { source: OCDS_SOURCE_LABEL, lastAttemptAt: null, lastSyncedAt: null, lastError: null, warning: null, openCount: 0 };
 }
-function clean(text) {
+function clean2(text) {
   return typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
 }
 function findCidbGrade(text) {
   const m = text.match(/\b([1-9])\s?(CE|GB|ME|EP|SQ|SH|SO|EB)\b/i);
   return m ? `${m[1]}${m[2].toUpperCase()}` : void 0;
+}
+var NOTICE_RULES = [
+  { type: "cancellation", pattern: /^\s*(?:tender\s+)?cancel(?:l)?ation\b/i },
+  { type: "cancellation", pattern: /^\s*cancelled\b/i },
+  { type: "cancellation", pattern: /expired\s+tender\s+validity/i },
+  // Said mid-sentence, but explicitly about the tender itself.
+  { type: "cancellation", pattern: /\b(?:would\s+like\s+to|wishes\s+to|hereby)\s+cancel\s+the\s+tender\b/i },
+  { type: "cancellation", pattern: /\btender\s+(?:has\s+been|is|was)\s+cancel(?:l)?ed\b/i },
+  // The portal sometimes appends the type to the work description instead of
+  // leading with it: "... for a period of 7 years. - Cancellation".
+  { type: "cancellation", pattern: /(?:^|[-\u2013:(\s])cancel(?:l)?ation\s*\)?\s*$/i },
+  { type: "regret", pattern: /^\s*regret\s+letter\b/i },
+  { type: "bidder_list", pattern: /^\s*list\s+of\s+(?:bidders|participants)\b/i },
+  { type: "bidder_list", pattern: /^\s*publication\s+of\s+names\b/i },
+  { type: "award", pattern: /^\s*award(?:ed)?(?:\s+notice)?\s*(?:of|[-:–]|\b)/i }
+];
+function recordNoticeType(title, description, status) {
+  return noticeTypeOf(description, status) || noticeTypeOf(title, status);
+}
+function noticeTypeOf(text, status) {
+  const t = typeof text === "string" ? text.trim() : "";
+  if (t) {
+    for (const rule of NOTICE_RULES) if (rule.pattern.test(t)) return rule.type;
+  }
+  if (typeof status === "string" && /cancel|unsuccessful/i.test(status)) return "cancellation";
+  return null;
 }
 function mapOcdsRelease(release, now) {
   const tender = release?.tender;
@@ -1128,29 +1604,59 @@ function mapOcdsRelease(release, now) {
   const end = tender.tenderPeriod?.endDate;
   const endMs = end ? Date.parse(end) : NaN;
   if (Number.isNaN(endMs) || endMs <= now.getTime()) return null;
-  const description = clean(tender.description);
-  const title = clean(tender.title) || description.slice(0, 120) || `Tender ${tender.id}`;
+  const description = clean2(tender.description);
+  const title = clean2(tender.title) || description.slice(0, 120) || `Tender ${tender.id}`;
   const amount = Number(tender.value?.amount);
   const docs = Array.isArray(tender.documents) ? tender.documents : [];
   return {
     title,
     referenceNumber: String(tender.id),
-    issuingDepartment: clean(tender.procuringEntity?.name) || clean(release.buyer?.name),
+    issuingDepartment: clean2(tender.procuringEntity?.name) || clean2(release.buyer?.name),
     closingDate: new Date(endMs).toISOString(),
     province: "",
-    category: clean(tender.mainProcurementCategory),
+    category: clean2(tender.mainProcurementCategory),
     estimatedBudget: amount > 0 ? `R ${amount.toLocaleString("en-ZA")}` : "",
     cidbGradingRequired: findCidbGrade(`${title} ${description}`),
     rawTextExcerpt: description,
     sourceUrl: `https://www.etenders.gov.za/Home/opportunities?id=${encodeURIComponent(String(tender.id))}`,
-    documents: docs.filter((d) => typeof d?.url === "string" && d.url.startsWith("https://www.etenders.gov.za/")).map((d) => ({ title: clean(d.title), url: d.url })),
+    documents: docs.filter((d) => typeof d?.url === "string" && d.url.startsWith("https://www.etenders.gov.za/")).map((d) => ({ title: clean2(d.title), url: d.url })),
     publishedAt: tender.tenderPeriod?.startDate || release.date || null,
     requirementsKnown: false,
+    noticeType: recordNoticeType(title, description, tender.status),
     source: OCDS_SOURCE_LABEL
   };
 }
 var fmt = (d) => d.toISOString().slice(0, 10);
 var sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+var DEFAULT_ATTEMPT_TIMEOUT_MS = 12e3;
+async function readJsonPage(doFetch, url, attemptTimeoutMs, retryDelayMs) {
+  let status = 0;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    let res;
+    try {
+      res = await doFetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(attemptTimeoutMs) });
+    } catch {
+      return { body: null, status };
+    }
+    status = res.status;
+    if (res.ok) {
+      try {
+        return { body: await res.json(), status };
+      } catch {
+      }
+    }
+    if (attempt < 3) await sleep(retryDelayMs);
+  }
+  return { body: null, status };
+}
+function describeFeedFailure(portalErr, ocdsErr, source) {
+  const ocds = String(ocdsErr?.message || ocdsErr);
+  if (source === "ocds") return ocds;
+  const portal = String(portalErr?.message || portalErr);
+  const silent = (m) => /no response/i.test(m);
+  if (silent(portal) && silent(ocds)) return "the portal and the open-data API both gave no response";
+  return `portal: ${portal}; open-data API: ${ocds}`;
+}
 async function fetchOpenTenders(opts = {}) {
   const doFetch = opts.fetchImpl || fetch;
   const now = opts.now || /* @__PURE__ */ new Date();
@@ -1160,22 +1666,16 @@ async function fetchOpenTenders(opts = {}) {
   const retryDelay = opts.retryDelayMs ?? 1500;
   const from = fmt(new Date(now.getTime() - days * 864e5));
   const to = fmt(new Date(now.getTime() + 864e5));
+  const attemptTimeout = opts.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
   const byId = /* @__PURE__ */ new Map();
   let failedPages = 0;
   let okPages = 0;
   let lastStatus = 0;
   for (let page2 = 1; page2 <= maxPages; page2++) {
     const url = `${OCDS_BASE}?PageNumber=${page2}&PageSize=${pageSize}&dateFrom=${from}&dateTo=${to}`;
-    let body = null;
-    for (let attempt = 1; attempt <= 3 && !body; attempt++) {
-      try {
-        const res = await doFetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(3e4) });
-        lastStatus = res.status;
-        if (res.ok) body = await res.json();
-      } catch {
-      }
-      if (!body && attempt < 3) await sleep(retryDelay);
-    }
+    const read = await readJsonPage(doFetch, url, attemptTimeout, retryDelay);
+    if (read.status) lastStatus = read.status;
+    const body = read.body;
     if (!body) {
       failedPages += 1;
       if (failedPages >= 3 && okPages === 0) break;
@@ -1205,7 +1705,7 @@ function portalDocuments(list) {
   for (const d of list) {
     if (!d || d.active === false || typeof d.supportDocumentID !== "string" || !GUID_RE.test(d.supportDocumentID)) continue;
     const ext = /^\.[a-z0-9]{2,5}$/i.test(String(d.extension || "")) ? String(d.extension).toLowerCase() : "";
-    const name = clean(d.fileName) || `${d.supportDocumentID}${ext}`;
+    const name = clean2(d.fileName) || `${d.supportDocumentID}${ext}`;
     out.push({
       title: name,
       url: `${PORTAL_BASE}/Home/Download?blobName=${d.supportDocumentID}${ext}&downloadedFileName=${encodeURIComponent(name)}`
@@ -1223,15 +1723,15 @@ function mapPortalRow(row, now) {
   if (!row || row.id == null) return null;
   const closing = portalDateToIso(row.closing_Date);
   if (!closing || Date.parse(closing) <= now.getTime()) return null;
-  const description = clean(row.description);
-  const ref = clean(row.tender_No) || String(row.id);
+  const description = clean2(row.description);
+  const ref = clean2(row.tender_No) || String(row.id);
   return {
     title: shortTitle(description) || `Tender ${ref}`,
     referenceNumber: ref,
-    issuingDepartment: clean(row.department) || clean(row.organ_of_State),
+    issuingDepartment: clean2(row.department) || clean2(row.organ_of_State),
     closingDate: closing,
-    province: clean(row.province),
-    category: clean(row.category),
+    province: clean2(row.province),
+    category: clean2(row.category),
     estimatedBudget: "",
     cidbGradingRequired: findCidbGrade(description),
     rawTextExcerpt: description,
@@ -1239,6 +1739,7 @@ function mapPortalRow(row, now) {
     documents: portalDocuments(row.supportDocument),
     publishedAt: portalDateToIso(row.date_Published),
     requirementsKnown: false,
+    noticeType: recordNoticeType(shortTitle(description), description, clean2(row.status)),
     source: PORTAL_SOURCE_LABEL
   };
 }
@@ -1249,6 +1750,7 @@ async function fetchPortalOpenTenders(opts = {}) {
   const maxPages = opts.maxPages ?? 40;
   const retryDelay = opts.retryDelayMs ?? 1500;
   const politeDelay = opts.retryDelayMs === 0 ? 0 : 400;
+  const attemptTimeout = opts.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
   const byRef = /* @__PURE__ */ new Map();
   let failedPages = 0;
   let okPages = 0;
@@ -1256,19 +1758,11 @@ async function fetchPortalOpenTenders(opts = {}) {
   let total = Infinity;
   for (let page2 = 0; page2 < maxPages && page2 * length < total; page2++) {
     const url = `${PORTAL_BASE}/Home/PaginatedTenderOpportunities?draw=${page2 + 1}&start=${page2 * length}&length=${length}&status=1&order%5B0%5D%5Bcolumn%5D=2&order%5B0%5D%5Bdir%5D=desc`;
-    let body = null;
-    for (let attempt = 1; attempt <= 3 && !body; attempt++) {
-      try {
-        const res = await doFetch(url, { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(3e4) });
-        lastStatus = res.status;
-        if (res.ok) body = await res.json();
-      } catch {
-      }
-      if (!body && attempt < 3) await sleep(retryDelay);
-    }
+    const read = await readJsonPage(doFetch, url, attemptTimeout, retryDelay);
+    if (read.status) lastStatus = read.status;
+    const body = read.body;
     if (!body || !Array.isArray(body.data)) {
       failedPages += 1;
-      body = null;
       if (okPages === 0 && failedPages >= 2) break;
       continue;
     }
@@ -1295,13 +1789,28 @@ async function refreshOcdsFeed(store, status, opts = {}) {
       result = await fetchPortalOpenTenders({ ...opts, now });
     } catch (portalErr) {
       if (opts.source === "portal") throw portalErr;
-      result = await fetchOpenTenders({ ...opts, now });
-      sourceLabel = OCDS_SOURCE_LABEL;
+      try {
+        result = await fetchOpenTenders({ ...opts, now });
+        sourceLabel = OCDS_SOURCE_LABEL;
+      } catch (ocdsErr) {
+        throw new Error(describeFeedFailure(portalErr, ocdsErr, opts.source));
+      }
     }
     const { records, failedPages } = result;
     status.source = sourceLabel;
+    const carried = /* @__PURE__ */ new Map();
+    for (const [key, record] of store.entries()) {
+      if (!key.startsWith(OCDS_KEY_PREFIX)) continue;
+      if (typeof record?.referenceNumber !== "string") continue;
+      const readings = sanitizeReadings(record.requirementsByTenant);
+      if (!readings) continue;
+      carried.set(record.referenceNumber, { requirementsByTenant: readings });
+    }
     for (const key of Array.from(store.keys())) if (key.startsWith(OCDS_KEY_PREFIX)) store.delete(key);
-    for (const r of records) store.set(OCDS_KEY_PREFIX + r.referenceNumber, r);
+    for (const r of records) {
+      const keep = carried.get(r.referenceNumber);
+      store.set(OCDS_KEY_PREFIX + r.referenceNumber, keep ? { ...r, ...keep } : r);
+    }
     status.openCount = records.length;
     status.lastSyncedAt = now.toISOString();
     status.lastError = null;
@@ -1310,6 +1819,259 @@ async function refreshOcdsFeed(store, status, opts = {}) {
     status.lastError = String(err?.message || err).slice(0, 200);
   }
   return status;
+}
+
+// src/lib/server/feedSnapshot.ts
+var SNAPSHOT_ID = "current";
+var MAX_RECORDS = 5e3;
+function createMemoryFeedSnapshotStore() {
+  let stored = null;
+  return {
+    async read() {
+      return stored;
+    },
+    async write(json) {
+      stored = json;
+    }
+  };
+}
+function createPostgresFeedSnapshotStore(pool) {
+  let tableReady = null;
+  const ensureTable = () => {
+    if (!tableReady) {
+      tableReady = pool.query(`CREATE TABLE IF NOT EXISTS foundation_feed_snapshot (
+  id text PRIMARY KEY,
+  saved_at timestamptz NOT NULL,
+  payload jsonb NOT NULL
+)`).then(() => void 0).catch(() => void 0);
+    }
+    return tableReady;
+  };
+  return {
+    async read() {
+      await ensureTable();
+      const { rows } = await pool.query("SELECT payload FROM foundation_feed_snapshot WHERE id = $1", [SNAPSHOT_ID]);
+      const payload = rows[0]?.payload;
+      if (payload == null) return null;
+      return typeof payload === "string" ? payload : JSON.stringify(payload);
+    },
+    async write(json) {
+      await ensureTable();
+      await pool.query(
+        `INSERT INTO foundation_feed_snapshot (id, saved_at, payload) VALUES ($1, $2, $3)
+         ON CONFLICT (id) DO UPDATE SET saved_at = EXCLUDED.saved_at, payload = EXCLUDED.payload`,
+        [SNAPSHOT_ID, /* @__PURE__ */ new Date(), json]
+      );
+    }
+  };
+}
+function parseFeedSnapshot(raw2) {
+  if (!raw2) return null;
+  let value;
+  try {
+    value = JSON.parse(raw2);
+  } catch {
+    return null;
+  }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const status = value.status;
+  const records = value.records;
+  if (!status || typeof status !== "object" || !Array.isArray(records)) return null;
+  if (records.length > MAX_RECORDS) return null;
+  const syncedAt = typeof status.lastSyncedAt === "string" && !Number.isNaN(Date.parse(status.lastSyncedAt)) ? status.lastSyncedAt : null;
+  if (!syncedAt) return null;
+  const kept = records.filter((r) => r && typeof r === "object" && !Array.isArray(r) && typeof r.referenceNumber === "string" && r.referenceNumber.trim().length > 0 && typeof r.closingDate === "string" && !Number.isNaN(Date.parse(r.closingDate)));
+  if (records.length > 0 && kept.length === 0) return null;
+  return {
+    savedAt: syncedAt,
+    status: {
+      source: typeof status.source === "string" && status.source ? status.source : OCDS_SOURCE_LABEL,
+      // The sync that produced this list is over: there is no attempt in flight
+      // and no error to report, so neither is carried across a restart.
+      lastAttemptAt: null,
+      lastSyncedAt: syncedAt,
+      lastError: null,
+      warning: typeof status.warning === "string" ? status.warning : null,
+      openCount: kept.length
+    },
+    records: kept
+  };
+}
+function snapshotJson(status, tenderStore) {
+  if (!status.lastSyncedAt || status.lastError) return null;
+  const records = [...tenderStore.entries()].filter(([key]) => key.startsWith(OCDS_KEY_PREFIX)).map(([, record]) => record);
+  if (!records.length) return null;
+  return JSON.stringify({ savedAt: status.lastSyncedAt, status, records });
+}
+async function saveFeedSnapshot(store, status, tenderStore) {
+  if (!store) return false;
+  const json = snapshotJson(status, tenderStore);
+  if (!json) return false;
+  try {
+    await store.write(json);
+    return true;
+  } catch (err) {
+    console.error(`[tender-feed] could not keep the last good list: ${String(err?.message || err)}`);
+    return false;
+  }
+}
+async function restoreFeedSnapshot(store, tenderStore, status) {
+  if (!store) return false;
+  let raw2 = null;
+  try {
+    raw2 = await store.read();
+  } catch (err) {
+    console.error(`[tender-feed] could not read the last good list: ${String(err?.message || err)}`);
+    return false;
+  }
+  const snapshot = parseFeedSnapshot(raw2);
+  if (!snapshot) return false;
+  for (const key of Array.from(tenderStore.keys())) if (key.startsWith(OCDS_KEY_PREFIX)) tenderStore.delete(key);
+  for (const record of snapshot.records) tenderStore.set(OCDS_KEY_PREFIX + record.referenceNumber, record);
+  status.source = snapshot.status.source;
+  status.lastAttemptAt = null;
+  status.lastSyncedAt = snapshot.status.lastSyncedAt;
+  status.lastError = null;
+  status.warning = snapshot.status.warning;
+  status.openCount = snapshot.records.length;
+  return true;
+}
+
+// src/lib/server/tenderArchive.ts
+var ARCHIVE_RETENTION_DAYS = 90;
+var CHUNK = 100;
+var MAX_ROWS = 5e3;
+function usableArchivedTender(record) {
+  return Boolean(record) && typeof record === "object" && !Array.isArray(record) && typeof record.referenceNumber === "string" && record.referenceNumber.trim().length > 0 && typeof record.closingDate === "string" && !Number.isNaN(Date.parse(record.closingDate));
+}
+function createMemoryTenderArchive() {
+  const rows = /* @__PURE__ */ new Map();
+  let storedAt = null;
+  return {
+    async readAll() {
+      return Array.from(rows.values());
+    },
+    async upsert(records) {
+      let written = 0;
+      for (const record of records) {
+        if (!usableArchivedTender(record)) continue;
+        rows.set(record.referenceNumber, record);
+        written += 1;
+      }
+      if (written) storedAt = (/* @__PURE__ */ new Date()).toISOString();
+      return written;
+    },
+    async lastStoredAt() {
+      return storedAt;
+    },
+    async removeTenantReadings(tenantId) {
+      let changed = 0;
+      for (const [ref, row] of rows) {
+        const readings = row?.requirementsByTenant;
+        if (!readings || typeof readings !== "object" || !(tenantId in readings)) continue;
+        const next = { ...readings };
+        delete next[tenantId];
+        const updated = { ...row };
+        if (Object.keys(next).length) updated.requirementsByTenant = next;
+        else delete updated.requirementsByTenant;
+        rows.set(ref, updated);
+        changed += 1;
+      }
+      return changed;
+    }
+  };
+}
+function createPostgresTenderArchive(pool) {
+  let tableReady = null;
+  const ensureTable = () => {
+    if (!tableReady) {
+      tableReady = pool.query(`CREATE TABLE IF NOT EXISTS foundation_tenders (
+  reference_number text PRIMARY KEY,
+  closing_at timestamptz NOT NULL,
+  last_seen_at timestamptz NOT NULL,
+  payload jsonb NOT NULL
+)`).then(() => void 0).catch(() => void 0);
+    }
+    return tableReady;
+  };
+  return {
+    async readAll() {
+      await ensureTable();
+      const { rows } = await pool.query(
+        "SELECT payload FROM foundation_tenders ORDER BY closing_at DESC LIMIT $1",
+        [MAX_ROWS]
+      );
+      return rows.map((row) => typeof row.payload === "string" ? safeParse(row.payload) : row.payload).filter(usableArchivedTender);
+    },
+    async upsert(records) {
+      await ensureTable();
+      const list = records.filter(usableArchivedTender);
+      let written = 0;
+      for (let i = 0; i < list.length; i += CHUNK) {
+        const chunk = list.slice(i, i + CHUNK);
+        const values = [];
+        const tuples = [];
+        chunk.forEach((record, n) => {
+          const base = n * 3;
+          tuples.push(`($${base + 1}, $${base + 2}, now(), $${base + 3}::jsonb)`);
+          values.push(record.referenceNumber, record.closingDate, JSON.stringify(record));
+        });
+        await pool.query(
+          `INSERT INTO foundation_tenders (reference_number, closing_at, last_seen_at, payload)
+           VALUES ${tuples.join(", ")}
+           ON CONFLICT (reference_number) DO UPDATE
+             SET closing_at = EXCLUDED.closing_at, last_seen_at = now(), payload = EXCLUDED.payload`,
+          values
+        );
+        written += chunk.length;
+      }
+      const cutoff = new Date(Date.now() - ARCHIVE_RETENTION_DAYS * 24 * 60 * 60 * 1e3);
+      await pool.query("DELETE FROM foundation_tenders WHERE closing_at < $1", [cutoff]);
+      return written;
+    },
+    async removeTenantReadings(tenantId) {
+      await ensureTable();
+      const { rows } = await pool.query("SELECT reference_number, payload FROM foundation_tenders", []);
+      let changed = 0;
+      for (const row of rows) {
+        const payload = typeof row.payload === "string" ? safeParse(row.payload) : row.payload;
+        const readings = payload?.requirementsByTenant;
+        if (!readings || typeof readings !== "object" || !(tenantId in readings)) continue;
+        const next = { ...readings };
+        delete next[tenantId];
+        const updated = { ...payload };
+        if (Object.keys(next).length) updated.requirementsByTenant = next;
+        else delete updated.requirementsByTenant;
+        await pool.query("UPDATE foundation_tenders SET payload = $2::jsonb WHERE reference_number = $1", [row.reference_number, JSON.stringify(updated)]);
+        changed += 1;
+      }
+      return changed;
+    },
+    async lastStoredAt() {
+      await ensureTable();
+      const { rows } = await pool.query("SELECT max(last_seen_at) AS seen FROM foundation_tenders");
+      const seen = rows[0]?.seen;
+      if (!seen) return null;
+      const at = seen instanceof Date ? seen : new Date(seen);
+      return Number.isNaN(at.getTime()) ? null : at.toISOString();
+    }
+  };
+}
+function safeParse(json) {
+  try {
+    return JSON.parse(json);
+  } catch {
+    return null;
+  }
+}
+async function archiveTenders(store, records) {
+  if (!store || !records.length) return 0;
+  try {
+    return await store.upsert(records);
+  } catch (err) {
+    console.error(`[tender-feed] could not keep the tender list in the database: ${String(err?.message || err)}`);
+    return 0;
+  }
 }
 
 // src/lib/services/localModelDetector.ts
@@ -1448,34 +2210,70 @@ init_fieldCrypto();
 
 // src/lib/server/morningShortlist.ts
 var DAY_MS = 24 * 60 * 60 * 1e3;
+var SAST_OFFSET_MS = 2 * 60 * 60 * 1e3;
+var DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 function parseClosingDate(value) {
   if (!value) return null;
+  if (typeof value === "string" && DATE_ONLY.test(value.trim())) {
+    const d2 = /* @__PURE__ */ new Date(`${value.trim()}T23:59:59.999+02:00`);
+    return Number.isNaN(d2.getTime()) ? null : d2;
+  }
   const d = value instanceof Date ? value : new Date(value);
   return Number.isNaN(d.getTime()) ? null : d;
 }
-function cidbGradeDigits(grading) {
-  if (!grading) return [];
+function sastDayNumber(d) {
+  return Math.floor((d.getTime() + SAST_OFFSET_MS) / DAY_MS);
+}
+var CIDB_TOKEN_SOURCE = "\\b([1-9])\\s?(CE|EE|GB|ME|EB|EP|S[A-Q])(\\s?PE)?\\b";
+function parseCidbGradings(value) {
+  if (!value) return [];
   const out = [];
-  for (const m of grading.matchAll(/([1-9])\s*[A-Z]{2}/g)) out.push(Number(m[1]));
+  for (const m of value.matchAll(new RegExp(CIDB_TOKEN_SOURCE, "gi"))) {
+    out.push({ grade: Number(m[1]), className: m[2].toUpperCase(), pe: Boolean(m[3]) });
+  }
   return out;
 }
+function meetsGrade(held, required) {
+  if (required.pe) {
+    return held.pe && held.grade + 1 >= required.grade;
+  }
+  return held.grade >= required.grade;
+}
+function clearsOnlyOnPeUplift(need, have) {
+  const holdsNamedGrade = need.some((req) => have.some((h) => h.className === req.className && h.grade >= req.grade && (!req.pe || h.pe)));
+  if (holdsNamedGrade) return false;
+  return need.some((req) => req.pe && have.some((h) => h.className === req.className && h.pe && h.grade < req.grade && h.grade + 1 >= req.grade));
+}
 function cidbQualifies(required, held) {
-  const requiredDigits = cidbGradeDigits(required);
-  if (requiredDigits.length === 0) return true;
-  const heldDigits = cidbGradeDigits(held);
-  if (heldDigits.length === 0) return false;
-  const bar = Math.max(...requiredDigits);
-  return heldDigits.some((d) => d <= bar);
+  const need = parseCidbGradings(required);
+  if (need.length === 0) return true;
+  const have = parseCidbGradings(held);
+  if (have.length === 0) return false;
+  return need.some((req) => have.some((h) => h.className === req.className && meetsGrade(h, req)));
+}
+function cidbGap(required, held) {
+  const need = parseCidbGradings(required);
+  const have = parseCidbGradings(held);
+  if (have.length === 0) {
+    return `Tender requires CIDB ${required}; "${held}" is not a readable CIDB grading (one digit and two letters, e.g. 6CE).`;
+  }
+  const sameClass = need.some((r) => have.some((h) => h.className === r.className));
+  if (!sameClass) {
+    return `Tender requires CIDB ${required}; profile holds ${held} - a different class of works, and each CIDB class is its own register.`;
+  }
+  return `Tender requires CIDB ${required}; profile holds ${held} - below the grade the tender asks for.`;
 }
 function rankTenderAgainstProfile(tender, profile, now) {
+  if (tender.noticeType) return null;
   const closing = parseClosingDate(tender.closingDate);
   if (!closing) return null;
-  const daysToClose = Math.ceil((closing.getTime() - now.getTime()) / DAY_MS);
-  if (daysToClose < 0) return null;
+  if (closing.getTime() <= now.getTime()) return null;
+  const daysToClose = Math.max(0, sastDayNumber(closing) - sastDayNumber(now));
   const requirementsKnown = Boolean(tender.extractedComplianceChecklist);
   const checklist = tender.extractedComplianceChecklist || {};
   const met = [];
   const gaps = [];
+  const review = [];
   let applicable = 0;
   const check = (required, ok, metText, gapText) => {
     if (!required) return;
@@ -1510,12 +2308,26 @@ function rankTenderAgainstProfile(tender, profile, now) {
     "COIDA letter of good standing marked valid.",
     "Tender requires COIDA good standing; profile does not have it marked valid."
   );
+  if (checklist.compulsoryBriefing === true) {
+    review.push("Tender requires a compulsory briefing: confirm you can attend before you bid.");
+  }
+  if (checklist.subcontracting30Percent === true) {
+    review.push("Tender requires 30% subcontracting to designated groups: confirm you can meet it.");
+  }
   if (tender.cidbGradingRequired) {
     applicable += 1;
-    if (cidbQualifies(tender.cidbGradingRequired, profile.cidbGrading)) {
-      met.push(`CIDB grading ${profile.cidbGrading} meets the required ${tender.cidbGradingRequired}.`);
-    } else if ((profile.cidbGrading || "").trim()) {
-      gaps.push(`Tender requires CIDB ${tender.cidbGradingRequired}; profile holds ${profile.cidbGrading}.`);
+    const held = (profile.cidbGrading || "").trim();
+    const need = parseCidbGradings(tender.cidbGradingRequired);
+    const have = parseCidbGradings(held);
+    if (need.length === 0) {
+      review.push(`The tender states a CIDB grading ("${tender.cidbGradingRequired}") that is not a readable class and grade: check the tender document.`);
+    } else if (cidbQualifies(tender.cidbGradingRequired, held)) {
+      met.push(`CIDB grading ${held} meets the required ${tender.cidbGradingRequired}.`);
+      if (clearsOnlyOnPeUplift(need, have)) {
+        review.push(`CIDB ${held} clears CIDB ${tender.cidbGradingRequired} only on the PE uplift: confirm the tender's own wording and current CIDB guidance before you rely on it.`);
+      }
+    } else if (held) {
+      gaps.push(cidbGap(tender.cidbGradingRequired, held));
     } else {
       gaps.push(`Tender requires CIDB ${tender.cidbGradingRequired}; profile has no CIDB grading on file.`);
     }
@@ -1534,6 +2346,8 @@ function rankTenderAgainstProfile(tender, profile, now) {
   }
   score = Math.max(0, Math.min(1, score));
   let verdict = gaps.length === 0 ? "ready" : gaps.length === 1 ? "close" : "gaps";
+  const manualReview = review.length > 0 && gaps.length === 0 && requirementsKnown;
+  if (verdict === "ready" && review.length > 0) verdict = "close";
   if (!requirementsKnown) {
     verdict = "unchecked";
     gaps.push("Requirements not read yet. Use Analyze on the tender document to check CSD, SARS, B-BBEE and COIDA.");
@@ -1553,7 +2367,9 @@ function rankTenderAgainstProfile(tender, profile, now) {
     metCount: met.length,
     gapCount: gaps.length,
     gaps,
-    met
+    met,
+    review,
+    manualReview
   };
 }
 var VERDICT_ORDER = { ready: 0, close: 1, unchecked: 2, gaps: 3 };
@@ -1626,7 +2442,7 @@ function readDocx(data) {
   const xmlBuf = isZip(buf) ? readZipEntry(buf, "word/document.xml") : null;
   if (!xmlBuf) return { ok: false, text: "", error: "not a readable Word (.docx) file" };
   const xml = xmlBuf.toString("utf8");
-  const lines = [];
+  const lines2 = [];
   for (const para of xml.matchAll(/<w:p[ >][\s\S]*?<\/w:p>/g)) {
     let line = "";
     for (const tok of para[0].matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br\s*\/>|<\/w:tc>/g)) {
@@ -1635,9 +2451,9 @@ function readDocx(data) {
       else if (tok[0].startsWith("<w:br")) line += "\n";
       else line += decode(tok[1]);
     }
-    lines.push(line.replace(/[ \t]+$/g, ""));
+    lines2.push(line.replace(/[ \t]+$/g, ""));
   }
-  const text = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  const text = lines2.join("\n").replace(/\n{3,}/g, "\n\n").trim();
   return { ok: true, text };
 }
 
@@ -1647,7 +2463,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { PDFParse as PDFParse2 } from "pdf-parse";
 var OCR_MAX_PAGES = 30;
-var OCR_TIME_BUDGET_MS = 15e4;
+var OCR_TIME_BUDGET_MS = Number(process.env.OCR_TIME_BUDGET_MS) > 0 ? Number(process.env.OCR_TIME_BUDGET_MS) : 15e3;
 var OcrBusyError = class extends Error {
   constructor() {
     super("Another scanned document is being read. Try again in a minute.");
@@ -1677,6 +2493,7 @@ async function ocrPdf(data, opts = {}) {
     const { createWorker } = await import("tesseract.js");
     const info = await parser.getInfo();
     const totalPages = info.total || info.pages?.length || 1;
+    opts.onProgress?.(0, Math.min(totalPages, maxPages));
     worker = await createWorker("eng", 1, { langPath: modelDir(), gzip: true, cacheMethod: "none" });
     const parts = [];
     let pagesRead = 0;
@@ -1689,6 +2506,7 @@ async function ocrPdf(data, opts = {}) {
       parts.push(String(out.text || "").trim());
       parts.push(`-- ${p} of ${totalPages} --`);
       pagesRead++;
+      opts.onProgress?.(pagesRead, Math.min(totalPages, maxPages));
     }
     const text = parts.filter(Boolean).join("\n").replace(/\r\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
     return { text, pagesRead, totalPages, stoppedEarly: pagesRead < totalPages };
@@ -1707,6 +2525,17 @@ async function ocrPdf(data, opts = {}) {
 
 // src/lib/server/documentText.ts
 var MIN_TEXT = 40;
+var head = (b) => Buffer.from(b.subarray(0, 2048)).toString("latin1");
+var isHtml = (b) => /^\s*(<!doctype html|<html|<\?xml)/i.test(head(b)) || /urn:schemas-microsoft-com:office:word/i.test(head(b));
+var isRtf = (b) => head(b).trimStart().startsWith("{\\rtf");
+var ENT2 = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+function htmlToText(html) {
+  return html.replace(/<(script|style|head)[\s\S]*?<\/\1>/gi, " ").replace(/<!--[\s\S]*?-->/g, " ").replace(/<(br|\/p|\/h[1-6]|\/tr|\/li|\/div|\/table)[^>]*>/gi, "\n").replace(/<\/t[dh]>/gi, " | ").replace(/<[^>]+>/g, "").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/&(amp|lt|gt|quot|apos|nbsp);/g, (_, e) => ENT2[e]).replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function rtfToText(rtf) {
+  return rtf.replace(/\{\\\*[^{}]*\}/g, "").replace(/\\'([0-9a-f]{2})/gi, (_, h) => String.fromCharCode(parseInt(h, 16))).replace(/\\(par|line|row)\b ?/g, "\n").replace(/\\tab\b ?/g, " ").replace(/\\[a-z]+-?\d* ?/gi, "").replace(/[{}]/g, "").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+}
+var isOwnSkeleton = (t) => /Draft Bid Response Framework/i.test(t) && /Not ready for submission/i.test(t);
 var isPdf = (b) => b.length > 5 && Buffer.from(b.subarray(0, 5)).toString("latin1") === "%PDF-";
 async function readDocumentText(buf, opts = {}) {
   if (isPdf(buf)) {
@@ -1717,7 +2546,7 @@ async function readDocumentText(buf, opts = {}) {
     if (opts.allowOcr === false) return { ok: false, failure: "no_text", detail: "scanned PDF" };
     if (!ocrAvailable()) return { ok: false, failure: "ocr_unavailable" };
     try {
-      const o = await ocrPdf(new Uint8Array(buf));
+      const o = await ocrPdf(new Uint8Array(buf), opts.ocr || {});
       const ocrReal = o.text.replace(/^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/gm, "").trim();
       if (ocrReal.length < MIN_TEXT) return { ok: false, failure: "no_text", detail: "OCR found no readable text" };
       return { ok: true, kind: "pdf-ocr", text: o.text, pageCount: o.totalPages, ocr: { pagesRead: o.pagesRead, totalPages: o.totalPages, stoppedEarly: o.stoppedEarly } };
@@ -1732,7 +2561,14 @@ async function readDocumentText(buf, opts = {}) {
     if (d.text.length < MIN_TEXT) return { ok: false, failure: "no_text", detail: "Word file has no text" };
     return { ok: true, kind: "docx", text: d.text };
   }
-  if (isOle(buf)) return { ok: false, failure: "unsupported", detail: "old Word .doc or Excel .xls (save as .docx)" };
+  if (isHtml(buf) || isRtf(buf)) {
+    const rtf = isRtf(buf);
+    const text = rtf ? rtfToText(buf.toString("latin1")) : htmlToText(buf.toString("utf8"));
+    if (isOwnSkeleton(text)) return { ok: false, failure: "own_skeleton" };
+    if (text.length < MIN_TEXT) return { ok: false, failure: "no_text", detail: "Word file has no text" };
+    return { ok: true, kind: rtf ? "rtf" : "html", text };
+  }
+  if (isOle(buf)) return { ok: false, failure: "old_doc", detail: "old Word .doc or Excel .xls (save as .docx)" };
   return { ok: false, failure: "unsupported", detail: "unknown file type" };
 }
 
@@ -1842,11 +2678,25 @@ ${r.text}` : r.text);
 var MIN_MANUAL_REFRESH_MS = 5 * 60 * 1e3;
 var DOC_WINDOW_MS = 10 * 60 * 1e3;
 var DOC_MAX_PER_WINDOW = 20;
+var CLOSED_HISTORY_LIMIT = 40;
 function registerTenderFeedRoutes(app2, deps) {
   const { foundation: foundation2, store, refresh } = deps;
   const status = deps.status || createFeedStatus();
   const readDocuments = deps.readDocuments || ((docs) => readTenderDocuments(docs));
   const docHits = /* @__PURE__ */ new Map();
+  const archive = deps.archive;
+  const knownTenders = async (tenantId) => {
+    const visible = Array.from(store.values()).filter(
+      (t) => !t.tenantId || (tenantId ? t.tenantId === tenantId : false)
+    );
+    if (visible.length || !archive) return visible;
+    try {
+      return await archive.readAll();
+    } catch (err) {
+      console.error(`[tender-feed] could not read the stored tender list: ${String(err?.message || err)}`);
+      return [];
+    }
+  };
   app2.post("/api/etenders/document", foundation2.requireAuth, async (req, res) => {
     const ref = typeof req.body?.referenceNumber === "string" ? req.body.referenceNumber.trim() : "";
     const rec = ref ? Array.from(store.values()).find((t) => !t.tenantId && t.referenceNumber === ref) : null;
@@ -1872,19 +2722,25 @@ function registerTenderFeedRoutes(app2, deps) {
     if (!tooSoon && refresh) await refresh();
     res.json({ success: true, refreshed: !tooSoon && Boolean(refresh), status });
   });
-  app2.get("/api/scrape", (req, res) => {
+  app2.get("/api/scrape", async (req, res) => {
     const q = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
     const province = typeof req.query.province === "string" ? req.query.province : "";
-    let records = Array.from(store.values()).filter((t) => !t.tenantId && t.closingDate && Date.parse(t.closingDate) > Date.now());
+    const now = Date.now();
+    let records = (await knownTenders()).filter((t) => t.closingDate && !Number.isNaN(Date.parse(t.closingDate)));
     if (q) records = records.filter((t) => `${t.title} ${t.issuingDepartment} ${t.referenceNumber} ${t.rawTextExcerpt}`.toLowerCase().includes(q));
     if (province && province !== "All Provinces") records = records.filter((t) => (t.province || "").toLowerCase().includes(province.toLowerCase()));
-    records.sort((a, b) => Date.parse(a.closingDate) - Date.parse(b.closingDate));
-    const leads = records.map((t) => ({
+    const isOpen = (t) => Date.parse(t.closingDate) > now;
+    const isNotice = (t) => Boolean(t.noticeType);
+    const open = records.filter((t) => isOpen(t) && !isNotice(t)).sort((a, b) => Date.parse(a.closingDate) - Date.parse(b.closingDate));
+    const notices = records.filter((t) => isOpen(t) && isNotice(t)).sort((a, b) => Date.parse(a.closingDate) - Date.parse(b.closingDate));
+    const closed = records.filter((t) => !isOpen(t)).sort((a, b) => Date.parse(b.closingDate) - Date.parse(a.closingDate)).slice(0, CLOSED_HISTORY_LIMIT);
+    const leads = [...open, ...notices, ...closed].map((t) => ({
       id: `ocds-${t.referenceNumber}`,
       title: t.title,
       referenceNumber: t.referenceNumber,
       department: t.issuingDepartment || "",
       closingDate: t.closingDate,
+      closed: Date.parse(t.closingDate) <= now,
       province: t.province || "",
       category: t.category || "",
       budgetEst: t.estimatedBudget || "",
@@ -1893,27 +2749,56 @@ function registerTenderFeedRoutes(app2, deps) {
       source: t.source || status.source,
       csdMandatory: false,
       cidbGrading: t.cidbGradingRequired,
+      // A notice stays in Discovery so the source is never hidden, but it is
+      // labelled and never counted as an opportunity.
+      noticeType: t.noticeType || null,
+      opportunity: !t.noticeType,
       rawSampleText: t.rawTextExcerpt,
       documents: t.documents || [],
       documentCount: Array.isArray(t.documents) ? t.documents.length : 0
     }));
-    res.json({ success: true, leads, count: leads.length, source: leads.length ? status.source : "No tenders loaded yet", status });
+    res.json({
+      success: true,
+      leads,
+      count: leads.length,
+      openCount: open.length,
+      closedCount: closed.length,
+      noticeCount: notices.length,
+      // When the list is from, and whether the last live attempt worked, so the
+      // page can say "stored list from <date>" plainly instead of implying live.
+      asOf: status.lastSyncedAt,
+      live: !status.lastError,
+      source: leads.length ? status.source : "No tenders loaded yet",
+      status
+    });
   });
   app2.get("/api/tenders", (req, res) => {
     let tenders = Array.from(store.values());
     tenders = req.auth ? tenders.filter((t) => !t.tenantId || t.tenantId === req.auth.tenantId) : tenders.filter((t) => !t.tenantId);
+    tenders = tenders.map((t) => tenderForTenant(t, req.auth?.tenantId));
     res.json({ success: true, count: tenders.length, tenders, status });
   });
   app2.get("/api/shortlist", foundation2.requireAuth, async (req, res) => {
     const stored = await foundation2.repos.profiles.get(req.auth.tenantId);
     const profile = stored ? profileForClient(foundation2.config.profileFieldKey, stored.profile) : {};
-    const tenders = Array.from(store.values()).filter(
-      (t) => !t.tenantId || t.tenantId === req.auth.tenantId
-    );
+    const tenders = (await knownTenders(req.auth.tenantId)).map((t) => tenderForTenant(t, req.auth.tenantId));
     const docCounts = /* @__PURE__ */ new Map();
     for (const t of tenders) docCounts.set(t.referenceNumber, Array.isArray(t.documents) ? t.documents.length : 0);
     const items = buildMorningShortlist(tenders, profile, /* @__PURE__ */ new Date()).map((i) => ({ ...i, documentCount: docCounts.get(i.referenceNumber) || 0 }));
-    res.json({ success: true, count: items.length, items, generatedAt: (/* @__PURE__ */ new Date()).toISOString(), status });
+    const now = Date.now();
+    const openCount = tenders.filter((t) => !t.noticeType && t.closingDate && Date.parse(t.closingDate) > now).length;
+    res.json({
+      success: true,
+      count: items.length,
+      items,
+      generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      // Enough for the page to say why a list is empty and when it is from.
+      asOf: status.lastSyncedAt,
+      live: !status.lastError,
+      storedCount: tenders.length,
+      openCount,
+      status
+    });
   });
 }
 
@@ -1969,48 +2854,54 @@ var VERDICT = {
   gaps: { label: "Has gaps", color: "#b3261e" },
   unchecked: { label: "Requirements not read yet", color: "#5f6b66" }
 };
+var MANUAL_REVIEW = { label: "Manual review", color: "#a15c00" };
 var esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
 function buildDigestEmail(input) {
   const items = input.items.filter((i) => i.daysToClose >= 0).slice(0, DIGEST_MAX_ITEMS);
   if (!items.length) return null;
   const updated = input.feedUpdatedAt ? new Date(input.feedUpdatedAt) : null;
-  const updatedText = updated && !Number.isNaN(updated.getTime()) ? `Tender feed last updated ${sast(updated.toISOString())} (SA time).` : "Tender feed last-updated time is not available.";
+  const updatedText = updated && !Number.isNaN(updated.getTime()) ? input.feedStale ? `The live tender feed is not answering. This list is the tenders stored from the last good pull on ${sast(updated.toISOString())} (SA time); only tenders still open are listed.` : `Tender feed last updated ${sast(updated.toISOString())} (SA time).` : "The date of this tender list is not available.";
   const anyUnchecked = items.some((i) => i.verdict === "unchecked");
+  const anyReview = items.some((i) => i.manualReview === true || (i.review || []).length > 0);
   const note = "Requirements not read yet: open the tender in TenderAgent and press Analyze to read its document. This list is a first pass from the public feed, so check every requirement against the tender document.";
-  const head = `${items.length} open tender${items.length === 1 ? "" : "s"} matched against your saved profile`;
+  const reviewNote = "Manual review: the app read a condition only you can confirm - a compulsory briefing, a subcontracting requirement, or a CIDB grading it could not read. Confirm it against the tender document before you rely on this list.";
+  const firstPass = "This list is a first pass from the public feed. Check every requirement against the tender document.";
+  const head2 = `${items.length} open tender${items.length === 1 ? "" : "s"} matched against your saved profile`;
   const rows = items.map((i) => {
     const ref = realReference(i.referenceNumber);
     const meta = [i.issuingDepartment || "Issuer not stated", ref ? `Ref ${ref}` : null].filter(Boolean);
-    const gaps = i.verdict === "unchecked" ? [] : i.gaps.slice(0, 2);
-    return { title: tidyTitle(i.title), meta, closes: `Closes ${sast(i.closingDate)} (${left(i.daysToClose)})`, v: VERDICT[i.verdict], gaps };
+    const notes = (i.verdict === "unchecked" ? [] : [...i.gaps, ...i.review || []].slice(0, 3)).map((n) => n.replace(/\.\s*$/, ""));
+    const v = i.manualReview ? MANUAL_REVIEW : VERDICT[i.verdict] || VERDICT.unchecked;
+    return { title: tidyTitle(i.title), meta, closes: `Closes ${sast(i.closingDate)} (${left(i.daysToClose)})`, v, notes };
   });
-  const text = [head, updatedText, ""];
+  const text = [head2, updatedText, ""];
   rows.forEach((r, n) => {
     text.push(`${n + 1}. ${r.title}`);
     text.push(`   ${r.meta.join(" | ")}`);
     text.push(`   ${r.closes}`);
-    text.push(`   ${r.v.label}${r.gaps.length ? ": " + r.gaps.join("; ") : ""}`);
+    text.push(`   ${r.v.label}${r.notes.length ? ": " + r.notes.join("; ") : ""}`);
     text.push("");
   });
   if (anyUnchecked) text.push(note, "");
-  else text.push("This list is a first pass from the public feed. Check every requirement against the tender document.", "");
+  if (anyReview) text.push(reviewNote, "");
+  text.push(firstPass, "");
   text.push(`Open TenderAgent: ${input.appUrl}`, "", `You get this because you turned on the morning email. Stop it any time: ${input.unsubscribeUrl}`);
   const card = rows.map((r) => `
 <tr><td style="padding:14px 0;border-top:1px solid #e7e5df">
   <div style="font-size:16px;font-weight:600;line-height:1.35;color:#14201c">${esc(r.title)}</div>
   <div style="font-size:13px;color:#5f6b66;margin-top:3px">${esc(r.meta.join("  \xB7  "))}</div>
   <div style="font-size:13px;color:#14201c;margin-top:3px">${esc(r.closes)}</div>
-  <div style="font-size:13px;font-weight:600;color:${r.v.color};margin-top:3px">${esc(r.v.label)}${r.gaps.length ? `<span style="font-weight:400;color:#5f6b66">: ${esc(r.gaps.join("; "))}</span>` : ""}</div>
+  <div style="font-size:13px;font-weight:600;color:${r.v.color};margin-top:3px">${esc(r.v.label)}${r.notes.length ? `<span style="font-weight:400;color:#5f6b66">: ${esc(r.notes.join("; "))}</span>` : ""}</div>
 </td></tr>`).join("");
   const html = `<!doctype html><html><body style="margin:0;background:#fbfaf7;font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:20px 12px">
 <table role="presentation" width="100%" style="max-width:560px;background:#ffffff;border:1px solid #e7e5df;border-radius:10px" cellpadding="0" cellspacing="0"><tr><td style="padding:22px 24px">
   <div style="font-size:13px;letter-spacing:.06em;text-transform:uppercase;color:#0f7a4d;font-weight:600">TenderAgent</div>
   <div style="font-size:20px;font-weight:700;color:#14201c;margin-top:4px">Your morning shortlist</div>
-  <div style="font-size:14px;color:#5f6b66;margin-top:4px">${esc(head)}.</div>
+  <div style="font-size:14px;color:#5f6b66;margin-top:4px">${esc(head2)}.</div>
   <div style="font-size:12px;color:#8a938f;margin-top:2px">${esc(updatedText)}</div>
   <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:14px">${card}</table>
-  <div style="margin-top:6px;padding:12px;background:#f5f3ec;border-radius:8px;font-size:13px;line-height:1.5;color:#3b4742">${esc(anyUnchecked ? note : "This list is a first pass from the public feed. Check every requirement against the tender document.")}</div>
+  <div style="margin-top:6px;padding:12px;background:#f5f3ec;border-radius:8px;font-size:13px;line-height:1.5;color:#3b4742">${esc([anyUnchecked ? note : null, anyReview ? reviewNote : null, firstPass].filter(Boolean).join(" "))}</div>
   <div style="margin-top:18px"><a href="${esc(input.appUrl)}" style="display:inline-block;background:#0f7a4d;color:#fff;text-decoration:none;font-weight:600;font-size:14px;padding:10px 16px;border-radius:8px">Open TenderAgent</a></div>
   <div style="margin-top:22px;font-size:12px;color:#8a938f;line-height:1.5">You get this because you turned on the morning email. <a href="${esc(input.unsubscribeUrl)}" style="color:#8a938f">Unsubscribe</a></div>
 </td></tr></table></td></tr></table></body></html>`;
@@ -2028,7 +2919,7 @@ async function sendDigests(opts) {
       run.skipped.push({ email: r.email, reason: "not_allowed" });
       continue;
     }
-    const mail = buildDigestEmail({ to: r.email, items: r.items, feedUpdatedAt: opts.feedUpdatedAt, unsubscribeUrl: r.unsubscribeUrl, appUrl: opts.appUrl });
+    const mail = buildDigestEmail({ to: r.email, items: r.items, feedUpdatedAt: opts.feedUpdatedAt, feedStale: opts.feedStale, unsubscribeUrl: r.unsubscribeUrl, appUrl: opts.appUrl });
     if (!mail) {
       run.skipped.push({ email: r.email, reason: "nothing_to_send" });
       continue;
@@ -2038,6 +2929,235 @@ async function sendDigests(opts) {
     else run.skipped.push({ email: r.email, reason: "send_failed" });
   }
   return run;
+}
+
+// src/lib/server/config.ts
+var PLANS = [
+  {
+    id: "standard_monthly",
+    name: "Standard (R250/month)",
+    priceCentsZAR: 25e3,
+    interval: "monthly",
+    includedAnalyses: 60,
+    includedSerpapiLookups: 30
+  },
+  {
+    // Complimentary tester cohort: granted only by an operator through
+    // account-bound code redemption or explicit deployment approval, never by a billing webhook. Eric approved
+    // a shared seven-day beta with 20 pilot analyses and no paid searches.
+    // Campaign dates and recipients remain unset until separately approved.
+    id: "test_cohort",
+    name: "Beta access (free, 20 analyses per pilot)",
+    priceCentsZAR: 0,
+    interval: "monthly",
+    includedAnalyses: 20,
+    includedSerpapiLookups: 0
+  }
+];
+function getPlan(planId, plans = PLANS) {
+  return plans.find((p) => p.id === planId);
+}
+function assertSafeConfig(config, env = process.env) {
+  if (config.betaCampaign) {
+    const c = config.betaCampaign;
+    const start = Date.parse(c.startsAt), end = Date.parse(c.endsAt);
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(c.id) || !/(Z|[+-][0-9]{2}:[0-9]{2})$/.test(c.startsAt) || !/(Z|[+-][0-9]{2}:[0-9]{2})$/.test(c.endsAt) || !Number.isFinite(start) || end - start !== 7 * 864e5 || !Array.isArray(c.invites) || c.invites.length > 100 || c.invites.some((i) => typeof i.userId !== "string" || !i.userId || !/^[a-f0-9]{64}$/.test(i.codeHash)) || new Set(c.invites.map((i) => i.userId)).size !== c.invites.length || new Set(c.invites.map((i) => i.codeHash)).size !== c.invites.length || c.directAccounts !== void 0 && (!Array.isArray(c.directAccounts) || c.directAccounts.length + c.invites.length > 100 || c.directAccounts.some((a) => !a || typeof a.userId !== "string" || !a.userId || typeof a.tenantId !== "string" || !a.tenantId || typeof a.email !== "string" || a.email !== a.email.trim().toLowerCase() || !/^[^\s@]+@[^\s@]+$/.test(a.email)) || (/* @__PURE__ */ new Set([...c.invites.map((i) => i.userId), ...c.directAccounts.map((a) => a.userId)])).size !== c.invites.length + c.directAccounts.length || new Set(c.directAccounts.map((a) => a.tenantId)).size !== c.directAccounts.length || new Set(c.directAccounts.map((a) => a.email)).size !== c.directAccounts.length)) {
+      throw new Error("Invalid beta campaign: require one fixed seven-day window and unique account-bound invites or approved accounts.");
+    }
+  }
+  if (env.NODE_ENV === "production" && config.accountDeletionEnabled) {
+    throw new Error("Production account deletion is unavailable until durable restore reconciliation is implemented and reviewed.");
+  }
+  if (env.NODE_ENV === "production" && config.store === "memory" && env.ALLOW_MEMORY_STORE_IN_PRODUCTION !== "true") {
+    throw new Error(
+      "Refusing to boot in production with the in-memory store: accounts, entitlements and usage would vanish on restart and tenants would share process state. Set STORE=postgres with DATABASE_URL or STORE=mongo with MONGODB_URI, or ALLOW_MEMORY_STORE_IN_PRODUCTION=true for a deliberate single-process demo."
+    );
+  }
+  if (config.store === "mongo" && !config.mongoUri) {
+    throw new Error("STORE=mongo requires MONGODB_URI.");
+  }
+  if (config.store === "postgres" && !config.postgresUri) {
+    throw new Error("STORE=postgres requires DATABASE_URL.");
+  }
+  if (env.NODE_ENV === "production" && config.store !== "memory" && !config.authRequired) {
+    throw new Error(
+      "Refusing to boot in production on a real store with AUTH_REQUIRED unset: accounts and billing state would persist while every guard no-ops. Set AUTH_REQUIRED=true."
+    );
+  }
+}
+function loadConfig(env = process.env) {
+  return {
+    betaCampaign: env.BETA_CAMPAIGN_JSON ? JSON.parse(env.BETA_CAMPAIGN_JSON) : void 0,
+    authRequired: env.AUTH_REQUIRED === "true",
+    accountDeletionEnabled: env.ACCOUNT_DELETION_ENABLED === "true",
+    restoreReconciliationRequired: env.RESTORE_RECONCILIATION === "required",
+    plans: PLANS,
+    authRateLimit: { maxAttempts: Number(env.AUTH_RATE_LIMIT_MAX || 10), windowMs: Number(env.AUTH_RATE_LIMIT_WINDOW_MS || 10 * 60 * 1e3) },
+    sessionTtlHours: Number(env.SESSION_TTL_HOURS || 24 * 7),
+    pastDueGraceDays: Number(env.PAST_DUE_GRACE_DAYS || 3),
+    mockBillingSecret: env.MOCK_BILLING_SECRET || "",
+    paystackSecretKey: env.PAYSTACK_SECRET_KEY || "",
+    paystackPlanCode: env.PAYSTACK_PLAN_CODE || "",
+    minPasswordLength: Number(env.MIN_PASSWORD_LENGTH || 10),
+    store: env.STORE === "mongo" ? "mongo" : env.STORE === "postgres" ? "postgres" : "memory",
+    mongoUri: env.MONGODB_URI || "",
+    postgresUri: env.DATABASE_URL || "",
+    cookieSecure: env.COOKIE_SECURE === "true",
+    publicOrigin: env.PUBLIC_ORIGIN || "",
+    trustProxy: env.TRUST_PROXY === void 0 ? false : env.TRUST_PROXY === "false" ? false : env.TRUST_PROXY || true,
+    adminUserIds: (env.ADMIN_USER_IDS || "").split(",").map((s) => s.trim()).filter(Boolean),
+    adminMfaEnforced: env.ADMIN_MFA_ENFORCED !== "false",
+    profileFieldKey: env.PROFILE_FIELD_KEY || ""
+  };
+}
+
+// src/lib/server/entitlement.ts
+var DAY_MS2 = 24 * 60 * 60 * 1e3;
+function emptyEntitlement(tenantId) {
+  return {
+    tenantId,
+    planId: null,
+    status: null,
+    currentPeriodEnd: null,
+    cancelAtPeriodEnd: false,
+    providerName: null,
+    providerSubscriptionRef: null,
+    refundedAt: null,
+    lastEventAt: null,
+    lastEventId: null,
+    updatedAt: /* @__PURE__ */ new Date()
+  };
+}
+function effectiveStatus(ent, now, graceDays) {
+  if (!ent || !ent.status) return "none";
+  if (ent.planId === "test_cohort" && (!ent.currentPeriodEnd || now.getTime() >= ent.currentPeriodEnd.getTime())) return "cancelled";
+  if (ent.status === "cancelled") return "cancelled";
+  if (ent.currentPeriodEnd && now.getTime() > ent.currentPeriodEnd.getTime()) {
+    if (ent.cancelAtPeriodEnd) return "cancelled";
+    const graceEnd = ent.currentPeriodEnd.getTime() + graceDays * DAY_MS2;
+    return now.getTime() > graceEnd ? "cancelled" : "past_due";
+  }
+  return ent.status;
+}
+function entitlementStatus(ent, config, now = /* @__PURE__ */ new Date()) {
+  if (ent?.planId === "test_cohort" && (!config.betaCampaign || ent.providerSubscriptionRef !== `beta:${config.betaCampaign.id}` || now < new Date(config.betaCampaign.startsAt) || now >= new Date(config.betaCampaign.endsAt))) return "cancelled";
+  return effectiveStatus(ent, now, config.pastDueGraceDays);
+}
+function freemiumBaselineApplies(ent, config, now = /* @__PURE__ */ new Date()) {
+  const status = entitlementStatus(ent, config, now);
+  return status === "none" || status === "cancelled" || status === "past_due";
+}
+var FREEMIUM_INCLUDED_ANALYSES = 3;
+var TEST_COHORT_INCLUDED_ANALYSES = 20;
+function bonusAnalysesOf(counter) {
+  const n = Number(counter?.bonusAnalyses ?? 0);
+  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+}
+function includedAnalysesFor(ent, config, now = /* @__PURE__ */ new Date()) {
+  if (freemiumBaselineApplies(ent, config, now)) return FREEMIUM_INCLUDED_ANALYSES;
+  if (ent?.planId === "test_cohort") return TEST_COHORT_INCLUDED_ANALYSES;
+  const plan = getPlan(ent?.planId, config.plans);
+  return plan ? plan.includedAnalyses : 0;
+}
+async function applyBillingEvent(repos, evt, now = /* @__PURE__ */ new Date()) {
+  if (!evt.tenantId) return { applied: false, reason: "tenant_unbound", entitlement: emptyEntitlement("") };
+  if (!await repos.tenants.getById(evt.tenantId)) return { applied: false, reason: "tenant_missing", entitlement: emptyEntitlement(evt.tenantId) };
+  if (await repos.billingEvents.has(evt.eventId)) {
+    const current2 = await repos.entitlements.get(evt.tenantId) || emptyEntitlement(evt.tenantId);
+    return { applied: false, reason: "duplicate", entitlement: current2 };
+  }
+  const current = await repos.entitlements.get(evt.tenantId) || emptyEntitlement(evt.tenantId);
+  const isStale = current.lastEventAt && (evt.occurredAt.getTime() < current.lastEventAt.getTime() || evt.occurredAt.getTime() === current.lastEventAt.getTime() && current.lastEventId !== null && evt.eventId <= current.lastEventId);
+  if (isStale) {
+    await repos.billingEvents.record({
+      eventId: evt.eventId,
+      provider: evt.provider,
+      type: evt.type,
+      tenantId: evt.tenantId,
+      occurredAt: evt.occurredAt,
+      receivedAt: now
+    });
+    return { applied: false, reason: "stale", entitlement: current };
+  }
+  const next = { ...current, lastEventAt: evt.occurredAt, lastEventId: evt.eventId, updatedAt: now };
+  const defaultPeriodEnd = new Date(evt.occurredAt.getTime() + 31 * DAY_MS2);
+  switch (evt.type) {
+    case "subscription.activated":
+      next.status = "active";
+      next.planId = evt.planId || next.planId;
+      next.providerName = evt.provider;
+      next.providerSubscriptionRef = evt.subscriptionRef || next.providerSubscriptionRef;
+      next.currentPeriodEnd = evt.periodEnd || next.currentPeriodEnd || defaultPeriodEnd;
+      next.cancelAtPeriodEnd = false;
+      next.refundedAt = null;
+      break;
+    case "subscription.renewed":
+      next.status = "active";
+      next.planId = evt.planId || next.planId;
+      next.providerName = evt.provider;
+      next.providerSubscriptionRef = evt.subscriptionRef || next.providerSubscriptionRef;
+      next.currentPeriodEnd = evt.periodEnd || next.currentPeriodEnd || defaultPeriodEnd;
+      next.cancelAtPeriodEnd = false;
+      break;
+    case "subscription.payment_failed":
+      next.status = "past_due";
+      break;
+    case "subscription.cancellation_scheduled":
+      next.cancelAtPeriodEnd = true;
+      break;
+    case "subscription.cancelled":
+      next.status = "cancelled";
+      next.cancelAtPeriodEnd = false;
+      break;
+    case "subscription.refunded":
+      next.status = "cancelled";
+      next.cancelAtPeriodEnd = false;
+      next.refundedAt = evt.occurredAt;
+      break;
+  }
+  await repos.entitlements.put(next);
+  await repos.billingEvents.record({
+    eventId: evt.eventId,
+    provider: evt.provider,
+    type: evt.type,
+    tenantId: evt.tenantId,
+    occurredAt: evt.occurredAt,
+    receivedAt: now
+  });
+  return { applied: true, entitlement: next };
+}
+async function authorizeAndConsume(repos, config, tenantId, action, now = /* @__PURE__ */ new Date()) {
+  const ent = await repos.entitlements.get(tenantId);
+  const status = entitlementStatus(ent, config, now);
+  if (freemiumBaselineApplies(ent, config, now)) {
+    if (action !== "analysis") return { allowed: false, reason: "no_subscription", status };
+    const periodKey2 = currentPeriodKey(now);
+    const usage = await repos.usage.get(tenantId, periodKey2);
+    const limit2 = FREEMIUM_INCLUDED_ANALYSES + bonusAnalysesOf(usage);
+    if (usage.analyses >= limit2) return { allowed: false, reason: "freemium_limit_reached", status };
+    const claim2 = await repos.usage.tryConsume(tenantId, periodKey2, "analyses", limit2);
+    if (!claim2.allowed) return { allowed: false, reason: "no_subscription", status };
+    return { allowed: true, status, periodKey: periodKey2 };
+  }
+  if (status === "cancelled" || status === "past_due") {
+    return { allowed: false, reason: "subscription_inactive", status };
+  }
+  const plan = getPlan(ent?.planId, config.plans);
+  if (!plan) return { allowed: false, reason: "unknown_plan", status };
+  const periodKey = usagePeriodKey(ent, now);
+  const base = action === "analysis" ? includedAnalysesFor(ent, config, now) : ent?.planId === "test_cohort" ? 0 : plan.includedSerpapiLookups;
+  const bonus = action === "analysis" ? bonusAnalysesOf(await repos.usage.get(tenantId, periodKey)) : 0;
+  const limit = base + bonus;
+  const field = action === "analysis" ? "analyses" : "serpapiLookups";
+  const claim = await repos.usage.tryConsume(tenantId, periodKey, field, limit);
+  if (!claim.allowed) return { allowed: false, reason: "plan_limit_reached", status };
+  return { allowed: true, status, periodKey };
+}
+function usagePeriodKey(ent, now = /* @__PURE__ */ new Date()) {
+  return ent?.planId === "test_cohort" ? "beta_pilot_v1" : currentPeriodKey(now);
+}
+function currentPeriodKey(now = /* @__PURE__ */ new Date()) {
+  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
 }
 
 // src/lib/server/morningEmail.ts
@@ -2069,25 +3189,109 @@ function stripClientMorningEmail(body) {
   return rest;
 }
 var dayKey = (d) => new Date(d.getTime() + 2 * 36e5).toISOString().slice(0, 10);
+async function isPayingAccount(foundation2, tenantId, now = /* @__PURE__ */ new Date()) {
+  const ent = await foundation2.repos.entitlements.get(tenantId);
+  if (!ent || entitlementStatus(ent, foundation2.config, now) !== "active") return false;
+  const plan = getPlan(ent.planId, foundation2.config.plans);
+  return !!plan && plan.priceCentsZAR > 0;
+}
+var onAllowlist = (deps, email) => !!deps.allowlist?.some((a) => a.toLowerCase() === email.toLowerCase());
 var MAX_FEED_AGE_MS = 30 * 60 * 60 * 1e3;
+async function tenderSource(deps, now) {
+  const inStore = Array.from(deps.store.values());
+  const synced = deps.status.lastSyncedAt ? new Date(deps.status.lastSyncedAt) : null;
+  const fresh = !!synced && !Number.isNaN(synced.getTime()) && now.getTime() - synced.getTime() <= MAX_FEED_AGE_MS;
+  if (fresh && inStore.length) return { tenders: inStore, asOf: deps.status.lastSyncedAt, stale: false };
+  let archived = [];
+  let storedAt = null;
+  if (deps.archive) {
+    try {
+      archived = await deps.archive.readAll();
+      storedAt = await deps.archive.lastStoredAt();
+    } catch (err) {
+      console.error(`[morning-email] could not read the stored tender list: ${String(err?.message || err)}`);
+      archived = [];
+    }
+  }
+  const tenders = archived.length ? archived : inStore;
+  return { tenders, asOf: deps.status.lastSyncedAt || storedAt, stale: true };
+}
+async function operatorEmails(foundation2) {
+  const ids = foundation2.config.adminUserIds || [];
+  const out = [];
+  for (const id of ids) {
+    const user = await foundation2.repos.users.getById(id).catch(() => null);
+    if (user?.email) out.push(user.email);
+  }
+  return out;
+}
+async function alertOperator(deps, alert, now = /* @__PURE__ */ new Date()) {
+  console.error(`[morning-email] not sent (${alert.reason}): ${alert.detail}`);
+  const to = await operatorEmails(deps.foundation);
+  if (!to.length) {
+    console.error("[morning-email] no operator address to alert (ADMIN_USER_IDS has no user with an email); nobody was told.");
+    return false;
+  }
+  if (!deps.deliveryEnabled) {
+    console.error(`[morning-email] delivery is off, so the alert to ${to.join(", ")} could not be sent either.`);
+    return false;
+  }
+  const subject = `TenderAgent: the morning email did not go out (${alert.reason})`;
+  const text = [
+    "TenderAgent's 06:00 morning email did not go out today.",
+    "",
+    `Reason: ${alert.reason}`,
+    alert.detail,
+    "",
+    `When: ${now.toISOString()}`,
+    "",
+    "Clients who opted in got nothing. Check the TenderAgent container logs and the Coolify deployment."
+  ].join("\n");
+  let told = false;
+  for (const email of to) {
+    const res = await deps.sender.send({ to: email, subject, text }).catch((err) => ({ ok: false, error: String(err?.message || err) }));
+    if (res.ok) told = true;
+    else console.error(`[morning-email] alert to ${email} failed: ${res.error || "unknown"}`);
+  }
+  return told;
+}
 async function runMorningDigest(deps, now = /* @__PURE__ */ new Date()) {
-  const { foundation: foundation2, store, status } = deps;
+  const { foundation: foundation2, status } = deps;
   const repo = foundation2.repos.profiles;
   const key = foundation2.config.profileFieldKey;
-  if (!deps.deliveryEnabled) return { ran: false, reason: "delivery_off" };
-  if (!key) return { ran: false, reason: "no_unsubscribe_key" };
-  if (!repo.listMorningEmailOptIns) return { ran: false, reason: "driver_cannot_list" };
-  const synced = status.lastSyncedAt ? new Date(status.lastSyncedAt) : null;
-  if (!synced || now.getTime() - synced.getTime() > MAX_FEED_AGE_MS) return { ran: false, reason: "feed_stale" };
+  if (!deps.deliveryEnabled) {
+    console.log("[morning-email] not sent: delivery is switched off (MORNING_EMAIL_ENABLED or the provider).");
+    return { ran: false, reason: "delivery_off" };
+  }
+  if (!key) {
+    await alertOperator(deps, { reason: "no_unsubscribe_key", detail: "PROFILE_FIELD_KEY is not set, so the unsubscribe link cannot be signed and no digest is built." }, now);
+    return { ran: false, reason: "no_unsubscribe_key" };
+  }
+  if (!repo.listMorningEmailOptIns) {
+    await alertOperator(deps, { reason: "driver_cannot_list", detail: "This store driver cannot list the accounts that opted in, so nobody could be found." }, now);
+    return { ran: false, reason: "driver_cannot_list" };
+  }
+  const { tenders, asOf, stale } = await tenderSource(deps, now);
+  if (!tenders.length) {
+    await alertOperator(deps, {
+      reason: "no_tenders",
+      detail: `There is no tender list to send: the live feed has not answered${asOf ? ` since ${asOf}` : " at all"}, and nothing has been stored yet.`
+    }, now);
+    return { ran: false, reason: "no_tenders" };
+  }
   const today = dayKey(now);
   const rows = await repo.listMorningEmailOptIns();
-  const tenders = Array.from(store.values());
   const recipients = [];
+  let notPaid = 0;
   for (const row of rows) {
     const me = row.profile.morningEmail;
     if (!me?.optedIn || typeof me.email !== "string" || !me.email || me.lastSentDay === today) continue;
+    if (!onAllowlist(deps, me.email) && !await isPayingAccount(foundation2, row.tenantId, now)) {
+      notPaid++;
+      continue;
+    }
     const profile = profileForClient(key, row.profile);
-    const visible = tenders.filter((t) => !t.tenantId || t.tenantId === row.tenantId);
+    const visible = tenders.filter((t) => !t.tenantId || t.tenantId === row.tenantId).map((t) => tenderForTenant(t, row.tenantId));
     recipients.push({
       tenantId: row.tenantId,
       email: me.email,
@@ -2096,13 +3300,23 @@ async function runMorningDigest(deps, now = /* @__PURE__ */ new Date()) {
       unsubscribeUrl: `${deps.appUrl}/api/unsubscribe?t=${makeUnsubscribeToken(key, row.tenantId)}`
     });
   }
-  const run = await sendDigests({ recipients, sender: deps.sender, feedUpdatedAt: status.lastSyncedAt, appUrl: deps.appUrl, allowlist: deps.allowlist });
+  const run = await sendDigests({ recipients, sender: deps.sender, feedUpdatedAt: asOf, feedStale: stale, appUrl: deps.appUrl, allowlist: deps.allowlist });
   for (const r of recipients.filter((r2) => run.sent.includes(r2.email))) {
     const cur = await repo.get(r.tenantId);
     if (!cur || !cur.profile.morningEmail?.optedIn) continue;
     await repo.put({ tenantId: r.tenantId, profile: { ...cur.profile, morningEmail: { ...cur.profile.morningEmail, lastSentDay: today } }, updatedAt: cur.updatedAt });
   }
-  return { ran: true, sent: run.sent.length, skipped: run.skipped.length };
+  const nothingToSend = run.skipped.filter((s) => s.reason === "nothing_to_send").length;
+  const notAllowed = run.skipped.filter((s) => s.reason === "not_allowed").length;
+  const sendFailed = run.skipped.filter((s) => s.reason === "send_failed").length;
+  console.log(`[morning-email] list from ${asOf || "unknown"}${stale ? " (live feed stale)" : ""}: sent ${run.sent.length} of ${recipients.length} due (nothing to send: ${nothingToSend}, not allowed: ${notAllowed}, send failed: ${sendFailed}), not paid: ${notPaid}`);
+  if (!run.sent.length) {
+    await alertOperator(deps, {
+      reason: "nothing_sent",
+      detail: `${recipients.length} opted-in account${recipients.length === 1 ? " was" : "s were"} due, and none received an email. Nothing to send: ${nothingToSend}, not allowed: ${notAllowed}, send failed: ${sendFailed}, not paid: ${notPaid}. List from ${asOf || "unknown"}${stale ? ", live feed stale" : ""}.`
+    }, now);
+  }
+  return { ran: true, sent: run.sent.length, skipped: run.skipped.length, notPaid, stale, asOf };
 }
 function nextRunAt(now) {
   const t = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 4, 0, 0));
@@ -2126,7 +3340,9 @@ function registerMorningEmailRoutes(app2, deps) {
   app2.get("/api/morning-email", foundation2.requireAuth, async (req, res) => {
     const stored = await repo.get(req.auth.tenantId);
     const me = stored?.profile?.morningEmail;
-    res.json({ success: true, optedIn: me?.optedIn === true, email: me?.optedIn ? me.email : null, deliveryAvailable: deps.deliveryEnabled && !!key() });
+    const email = me?.optedIn ? me.email : null;
+    const eligible = typeof email === "string" && onAllowlist(deps, email) || await isPayingAccount(foundation2, req.auth.tenantId);
+    res.json({ success: true, optedIn: me?.optedIn === true, email, deliveryAvailable: deps.deliveryEnabled && !!key(), eligible });
   });
   app2.post("/api/morning-email", foundation2.requireAuth, async (req, res) => {
     const want = req.body?.optedIn;
@@ -2178,6 +3394,7 @@ function registerMorningEmailRoutes(app2, deps) {
 // src/lib/server/email/sender.ts
 var LogEmailSender = class {
   constructor() {
+    this.deliverable = false;
     this.outbox = [];
   }
   async send(message) {
@@ -2191,13 +3408,14 @@ var ResendEmailSender = class {
     this.apiKey = apiKey;
     this.from = from;
     this.fetchImpl = fetchImpl;
+    this.deliverable = true;
   }
   async send(message) {
     try {
       const res = await this.fetchImpl("https://api.resend.com/emails", {
         method: "POST",
         headers: { Authorization: `Bearer ${this.apiKey}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ from: this.from, to: [message.to], subject: message.subject, text: message.text, ...message.html ? { html: message.html } : {}, ...message.headers ? { headers: message.headers } : {} }),
+        body: JSON.stringify({ from: this.from, to: [message.to], subject: message.subject, text: message.text, ...message.html ? { html: message.html } : {}, ...message.replyTo ? { reply_to: message.replyTo } : {}, ...message.headers ? { headers: message.headers } : {} }),
         signal: AbortSignal.timeout(15e3)
       });
       const body = await res.json().catch(() => ({}));
@@ -2228,7 +3446,7 @@ function registerGeneratedDatasetRoute(app2, deps) {
   const { foundation: foundation2, store, datasets } = deps;
   app2.post("/api/finetune/datasets/generate-from-tenders", foundation2.requireAdmin, (req, res) => {
     try {
-      const tenders = Array.from(store.values()).filter((t) => !t.tenantId || t.tenantId === req.auth.tenantId);
+      const tenders = Array.from(store.values()).filter((t) => !t.tenantId || t.tenantId === req.auth.tenantId).map((t) => tenderForTenant(t, req.auth.tenantId));
       const generatedExamples = tenders.map((t, idx) => ({
         id: `gen-ex-${idx + 1}-${Date.now().toString().slice(-4)}`,
         domain: t.province?.includes("Western Cape") ? "Western Cape SCM" : t.cidbGradingRequired ? "CIDB Act" : "PPPFA 2022",
@@ -2379,86 +3597,6 @@ function eraseTenantEphemeral(tenantId, state) {
 // src/lib/server/foundation.ts
 import { Router as Router3 } from "express";
 
-// src/lib/server/config.ts
-var PLANS = [
-  {
-    id: "standard_monthly",
-    name: "Standard (R250/month)",
-    priceCentsZAR: 25e3,
-    interval: "monthly",
-    includedAnalyses: 60,
-    includedSerpapiLookups: 30
-  },
-  {
-    // Complimentary tester cohort: granted only by an operator through
-    // account-bound code redemption or explicit deployment approval, never by a billing webhook. Eric approved
-    // a shared seven-day beta with 20 pilot analyses and no paid searches.
-    // Campaign dates and recipients remain unset until separately approved.
-    id: "test_cohort",
-    name: "Beta access (free, 20 analyses per pilot)",
-    priceCentsZAR: 0,
-    interval: "monthly",
-    includedAnalyses: 20,
-    includedSerpapiLookups: 0
-  }
-];
-function getPlan(planId, plans = PLANS) {
-  return plans.find((p) => p.id === planId);
-}
-function assertSafeConfig(config, env = process.env) {
-  if (config.betaCampaign) {
-    const c = config.betaCampaign;
-    const start = Date.parse(c.startsAt), end = Date.parse(c.endsAt);
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(c.id) || !/(Z|[+-][0-9]{2}:[0-9]{2})$/.test(c.startsAt) || !/(Z|[+-][0-9]{2}:[0-9]{2})$/.test(c.endsAt) || !Number.isFinite(start) || end - start !== 7 * 864e5 || !Array.isArray(c.invites) || c.invites.length > 100 || c.invites.some((i) => typeof i.userId !== "string" || !i.userId || !/^[a-f0-9]{64}$/.test(i.codeHash)) || new Set(c.invites.map((i) => i.userId)).size !== c.invites.length || new Set(c.invites.map((i) => i.codeHash)).size !== c.invites.length || c.directAccounts !== void 0 && (!Array.isArray(c.directAccounts) || c.directAccounts.length + c.invites.length > 100 || c.directAccounts.some((a) => !a || typeof a.userId !== "string" || !a.userId || typeof a.tenantId !== "string" || !a.tenantId || typeof a.email !== "string" || a.email !== a.email.trim().toLowerCase() || !/^[^\s@]+@[^\s@]+$/.test(a.email)) || (/* @__PURE__ */ new Set([...c.invites.map((i) => i.userId), ...c.directAccounts.map((a) => a.userId)])).size !== c.invites.length + c.directAccounts.length || new Set(c.directAccounts.map((a) => a.tenantId)).size !== c.directAccounts.length || new Set(c.directAccounts.map((a) => a.email)).size !== c.directAccounts.length)) {
-      throw new Error("Invalid beta campaign: require one fixed seven-day window and unique account-bound invites or approved accounts.");
-    }
-  }
-  if (env.NODE_ENV === "production" && config.accountDeletionEnabled) {
-    throw new Error("Production account deletion is unavailable until durable restore reconciliation is implemented and reviewed.");
-  }
-  if (env.NODE_ENV === "production" && config.store === "memory" && env.ALLOW_MEMORY_STORE_IN_PRODUCTION !== "true") {
-    throw new Error(
-      "Refusing to boot in production with the in-memory store: accounts, entitlements and usage would vanish on restart and tenants would share process state. Set STORE=postgres with DATABASE_URL or STORE=mongo with MONGODB_URI, or ALLOW_MEMORY_STORE_IN_PRODUCTION=true for a deliberate single-process demo."
-    );
-  }
-  if (config.store === "mongo" && !config.mongoUri) {
-    throw new Error("STORE=mongo requires MONGODB_URI.");
-  }
-  if (config.store === "postgres" && !config.postgresUri) {
-    throw new Error("STORE=postgres requires DATABASE_URL.");
-  }
-  if (env.NODE_ENV === "production" && config.store !== "memory" && !config.authRequired) {
-    throw new Error(
-      "Refusing to boot in production on a real store with AUTH_REQUIRED unset: accounts and billing state would persist while every guard no-ops. Set AUTH_REQUIRED=true."
-    );
-  }
-}
-function loadConfig(env = process.env) {
-  return {
-    betaCampaign: env.BETA_CAMPAIGN_JSON ? JSON.parse(env.BETA_CAMPAIGN_JSON) : void 0,
-    authRequired: env.AUTH_REQUIRED === "true",
-    accountDeletionEnabled: env.ACCOUNT_DELETION_ENABLED === "true",
-    restoreReconciliationRequired: env.RESTORE_RECONCILIATION === "required",
-    plans: PLANS,
-    authRateLimit: { maxAttempts: Number(env.AUTH_RATE_LIMIT_MAX || 10), windowMs: Number(env.AUTH_RATE_LIMIT_WINDOW_MS || 10 * 60 * 1e3) },
-    sessionTtlHours: Number(env.SESSION_TTL_HOURS || 24 * 7),
-    pastDueGraceDays: Number(env.PAST_DUE_GRACE_DAYS || 3),
-    mockBillingSecret: env.MOCK_BILLING_SECRET || "",
-    paystackSecretKey: env.PAYSTACK_SECRET_KEY || "",
-    paystackPlanCode: env.PAYSTACK_PLAN_CODE || "",
-    minPasswordLength: Number(env.MIN_PASSWORD_LENGTH || 10),
-    store: env.STORE === "mongo" ? "mongo" : env.STORE === "postgres" ? "postgres" : "memory",
-    mongoUri: env.MONGODB_URI || "",
-    postgresUri: env.DATABASE_URL || "",
-    cookieSecure: env.COOKIE_SECURE === "true",
-    publicOrigin: env.PUBLIC_ORIGIN || "",
-    trustProxy: env.TRUST_PROXY === void 0 ? false : env.TRUST_PROXY === "false" ? false : env.TRUST_PROXY || true,
-    adminUserIds: (env.ADMIN_USER_IDS || "").split(",").map((s) => s.trim()).filter(Boolean),
-    adminMfaEnforced: env.ADMIN_MFA_ENFORCED !== "false",
-    profileFieldKey: env.PROFILE_FIELD_KEY || ""
-  };
-}
-
 // src/lib/server/accountLifecycle.ts
 var AccountDeletionError = class extends Error {
   constructor(code, status = 409) {
@@ -2550,6 +3688,7 @@ function createMemoryRepos() {
   const usersByEmail = /* @__PURE__ */ new Map();
   const sessionsById = /* @__PURE__ */ new Map();
   const mfaByUserId = /* @__PURE__ */ new Map();
+  const mfaEmailCodes = /* @__PURE__ */ new Map();
   const sessionsByToken = /* @__PURE__ */ new Map();
   const entitlements = /* @__PURE__ */ new Map();
   const billingEventIds = /* @__PURE__ */ new Map();
@@ -2560,11 +3699,53 @@ function createMemoryRepos() {
   const pilotInvites = /* @__PURE__ */ new Map();
   const applications = /* @__PURE__ */ new Map();
   const deletionLedger = /* @__PURE__ */ new Map();
+  const accountRemovals = [];
   const clone = (v) => structuredClone(v);
   const repos = {
+    feedSnapshot: createMemoryFeedSnapshotStore(),
+    tenderArchive: createMemoryTenderArchive(),
     deletionLedger: {
       async list() {
         return [...deletionLedger.values()].map((e) => ({ ...e }));
+      }
+    },
+    accountRemoval: {
+      async remove(target, actor, now) {
+        if (!tenants.has(target.tenantId)) throw new Error("account_not_found");
+        if (hasExternalBilling(entitlements.get(target.tenantId)?.providerName, entitlements.get(target.tenantId)?.providerSubscriptionRef) || [...billingEventIds.values()].some((e) => e.tenantId === target.tenantId && hasExternalBilling(e.provider))) {
+          throw new Error("billing_resolution_required");
+        }
+        for (const [id, u] of usersById) if (u.tenantId === target.tenantId) {
+          usersById.delete(id);
+          usersByEmail.delete(u.email.toLowerCase());
+        }
+        for (const [uid, m] of mfaByUserId) if (m.tenantId === target.tenantId) mfaByUserId.delete(uid);
+        for (const [id, v] of sessionsById) if (v.tenantId === target.tenantId) {
+          sessionsById.delete(id);
+          sessionsByToken.delete(v.tokenHash);
+        }
+        for (const [id, v] of applications) if (v.tenantId === target.tenantId) applications.delete(id);
+        for (const [id, v] of usage) if (v.tenantId === target.tenantId) usage.delete(id);
+        for (const [id, v] of billingEventIds) if (v.tenantId === target.tenantId) billingEventIds.delete(id);
+        for (const [id, invite] of pilotInvites) if (invite.tenantId === target.tenantId) pilotInvites.delete(id);
+        profiles.delete(target.tenantId);
+        entitlements.delete(target.tenantId);
+        tenants.delete(target.tenantId);
+        const removal = {
+          id: `removal-${accountRemovals.length + 1}-${now.getTime()}`,
+          userId: target.userId,
+          tenantId: target.tenantId,
+          email: target.email,
+          companyName: target.companyName,
+          removedAt: now,
+          removedByUserId: actor.userId,
+          removedByEmail: actor.email
+        };
+        accountRemovals.push(removal);
+        return { ...removal };
+      },
+      async list(limit) {
+        return accountRemovals.slice(-Math.max(1, Math.min(100, limit))).reverse().map((r) => ({ ...r }));
       }
     },
     accountDeletion: {
@@ -2618,7 +3799,7 @@ function createMemoryRepos() {
       async accounts(query) {
         return [...usersById.values()].filter((u) => u.email.includes(query.toLowerCase()) || tenants.get(u.tenantId)?.companyName.toLowerCase().includes(query.toLowerCase())).slice(0, 50).map((u) => {
           const i = pilotInvites.get(u.id), e = entitlements.get(u.tenantId);
-          return { userId: u.id, tenantId: u.tenantId, email: u.email, companyName: tenants.get(u.tenantId)?.companyName || "", status: e?.planId === "test_cohort" && (!pilotOpen(pilotCampaign, /* @__PURE__ */ new Date()) || !e.currentPeriodEnd || e.currentPeriodEnd <= /* @__PURE__ */ new Date()) ? "cancelled" : e?.status || "none", planId: e?.planId || null, analyses: usage.get(`${u.tenantId}:beta_pilot_v1`)?.analyses || 0, lookups: usage.get(`${u.tenantId}:beta_pilot_v1`)?.serpapiLookups || 0, hasSavedProfile: profiles.has(u.tenantId), issuedAt: i?.issuedAt || null, redeemedAt: i?.redeemedAt || null };
+          return { userId: u.id, tenantId: u.tenantId, email: u.email, companyName: tenants.get(u.tenantId)?.companyName || "", status: e?.planId === "test_cohort" && (!pilotOpen(pilotCampaign, /* @__PURE__ */ new Date()) || !e.currentPeriodEnd || e.currentPeriodEnd <= /* @__PURE__ */ new Date()) ? "cancelled" : e?.status || "none", planId: e?.planId || null, analyses: usage.get(`${u.tenantId}:beta_pilot_v1`)?.analyses || 0, lookups: usage.get(`${u.tenantId}:beta_pilot_v1`)?.serpapiLookups || 0, hasSavedProfile: profiles.has(u.tenantId), issuedAt: i?.issuedAt || null, redeemedAt: i?.redeemedAt || null, signupRef: u.signupRef || null };
         });
       },
       async issue(i) {
@@ -2668,6 +3849,31 @@ function createMemoryRepos() {
       async getById(id) {
         const u = usersById.get(id);
         return u ? clone(u) : null;
+      }
+    },
+    mfaEmail: {
+      async put(rec) {
+        mfaEmailCodes.set(rec.userId, clone(rec));
+      },
+      async get(userId) {
+        const r = mfaEmailCodes.get(userId);
+        return r ? clone(r) : null;
+      },
+      // Single-threaded event loop: check-and-delete in one synchronous turn is atomic.
+      async consumeIfMatches(userId, codeHash, now) {
+        const r = mfaEmailCodes.get(userId);
+        if (!r || r.codeHash !== codeHash || r.expiresAt.getTime() <= now.getTime()) return false;
+        mfaEmailCodes.delete(userId);
+        return true;
+      },
+      async recordFailure(userId) {
+        const r = mfaEmailCodes.get(userId);
+        if (!r) return 0;
+        r.attempts += 1;
+        return r.attempts;
+      },
+      async delete(userId) {
+        mfaEmailCodes.delete(userId);
       }
     },
     mfa: {
@@ -2776,6 +3982,14 @@ function createMemoryRepos() {
         counter[field] = Math.max(0, counter[field] - 1);
         usage.set(key, counter);
         return clone(counter);
+      },
+      async grant(tenantId, periodKey, amount) {
+        const key = `${tenantId}:${periodKey}`;
+        const counter = usage.get(key) || { tenantId, periodKey, analyses: 0, serpapiLookups: 0 };
+        const add = Math.max(0, Math.trunc(amount) || 0);
+        counter.bonusAnalyses = (counter.bonusAnalyses || 0) + add;
+        usage.set(key, counter);
+        return clone(counter);
       }
     },
     profiles: {
@@ -2812,6 +4026,17 @@ function createMemoryRepos() {
       }
     },
     stats: {
+      async paidClients() {
+        return [...entitlements.values()].map((e) => {
+          const u = [...usersById.values()].find((x) => x.tenantId === e.tenantId);
+          return {
+            entitlement: clone(e),
+            email: u?.email ?? null,
+            companyName: tenants.get(e.tenantId)?.companyName ?? null,
+            events: [...billingEventIds.values()].filter((b) => b.tenantId === e.tenantId).sort((a, b) => +new Date(b.occurredAt) - +new Date(a.occurredAt)).map((b) => ({ eventId: b.eventId, provider: b.provider, type: String(b.type), occurredAt: b.occurredAt, receivedAt: b.receivedAt }))
+          };
+        });
+      },
       async overview(periodKey) {
         const entitlementsByStatus = {};
         for (const e of entitlements.values()) {
@@ -2844,7 +4069,7 @@ function createMemoryRepos() {
 }
 
 // src/lib/server/auth.ts
-import { randomBytes as randomBytes5, createHash as createHash3 } from "node:crypto";
+import { randomBytes as randomBytes5, createHash as createHash4 } from "node:crypto";
 import { Router } from "express";
 
 // src/lib/server/passwords.ts
@@ -2882,11 +4107,88 @@ async function verifyPassword(password, stored) {
   return timingSafeEqual(derived, expected);
 }
 
+// src/lib/server/mfaEmail.ts
+import { createHash as createHash2, randomInt } from "node:crypto";
+
+// src/lib/supportContact.ts
+var SUPPORT_EMAIL = "tenderagent@jertinetech.co.za";
+var SUPPORT_MAILTO = `mailto:${SUPPORT_EMAIL}`;
+
+// src/lib/server/mfaEmail.ts
+var EMAIL_CODE_TTL_MS = 10 * 60 * 1e3;
+var EMAIL_CODE_TTL_MINUTES = 10;
+var EMAIL_CODE_MAX_ATTEMPTS = 5;
+function generateEmailCode() {
+  return randomInt(0, 1e6).toString().padStart(6, "0");
+}
+function hashEmailCode(userId, code) {
+  return createHash2("sha256").update(`${userId}:${code.trim()}`).digest("hex");
+}
+function maskEmail(email) {
+  const at = email.lastIndexOf("@");
+  if (at <= 0 || at === email.length - 1) return "***";
+  const local = email.slice(0, at);
+  const head2 = local.slice(0, Math.min(2, local.length));
+  return `${head2}***${email.slice(at)}`;
+}
+function emailCodeMessage(to, code, minutes = EMAIL_CODE_TTL_MINUTES) {
+  return {
+    to,
+    // A bare no-reply address is one of the things junk filters dislike, and a
+    // person who replies to a sign-in code deserves an answer: replies go to
+    // the support inbox.
+    replyTo: SUPPORT_EMAIL,
+    subject: "Your TenderAgent sign-in code",
+    text: [
+      `Your TenderAgent sign-in code is ${code}`,
+      "",
+      `It expires in ${minutes} minutes and works once.`,
+      "If you did not try to sign in, ignore this email and change your password."
+    ].join("\n")
+  };
+}
+async function issueEmailCode(repos, account, now = /* @__PURE__ */ new Date()) {
+  const store = repos.mfaEmail;
+  if (!store) throw new Error("mfa_email_unavailable");
+  const code = generateEmailCode();
+  const expiresAt = new Date(now.getTime() + EMAIL_CODE_TTL_MS);
+  await store.put({
+    userId: account.userId,
+    tenantId: account.tenantId,
+    email: account.email,
+    codeHash: hashEmailCode(account.userId, code),
+    attempts: 0,
+    issuedAt: now,
+    expiresAt
+  });
+  return { code, expiresAt };
+}
+async function verifyEmailCode(repos, userId, code, now = /* @__PURE__ */ new Date()) {
+  const store = repos.mfaEmail;
+  if (!store) return { ok: false, outcome: "unavailable" };
+  if (!/^\d{6}$/.test(code)) return { ok: false, outcome: "missing" };
+  const rec = await store.get(userId);
+  if (!rec) return { ok: false, outcome: "missing" };
+  if (rec.expiresAt.getTime() <= now.getTime()) {
+    await store.delete(userId);
+    return { ok: false, outcome: "expired" };
+  }
+  if (await store.consumeIfMatches(userId, hashEmailCode(userId, code), now)) {
+    return { ok: true, outcome: "ok" };
+  }
+  const attempts = await store.recordFailure(userId);
+  if (attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
+    await store.delete(userId);
+    return { ok: false, outcome: "exhausted" };
+  }
+  return { ok: false, outcome: "wrong" };
+}
+
 // src/lib/server/auth.ts
 var SESSION_COOKIE = "ta_session";
 var EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 function hashToken(token) {
-  return createHash3("sha256").update(token).digest("hex");
+  return createHash4("sha256").update(token).digest("hex");
 }
 function parseCookies(header) {
   const out = {};
@@ -2982,14 +4284,20 @@ function createRateLimiter(maxAttempts, windowMs) {
     /** Record one FAILED attempt against a bucket (successes don't count). */
     hit(key) {
       bucketFor(key).count += 1;
+    },
+    /** Clear a bucket, e.g. after a fresh second-factor code was delivered. */
+    reset(key) {
+      buckets.delete(key);
     }
   };
 }
 function isSecureRequest(req, config) {
   return config.cookieSecure || req.secure || req.headers["x-forwarded-proto"] === "https";
 }
-function createAuthRouter(repos, config) {
+function createAuthRouter(repos, config, options = {}) {
   const router = Router();
+  const emailSender2 = options.emailSender;
+  const emailCodeAvailable = () => Boolean(repos.mfaEmail && emailSender2?.deliverable);
   const ipLimiter = createRateLimiter(config.authRateLimit.maxAttempts, config.authRateLimit.windowMs);
   const accountLimiter = createRateLimiter(config.authRateLimit.maxAttempts, config.authRateLimit.windowMs);
   router.use((req, res, next) => {
@@ -3006,6 +4314,8 @@ function createAuthRouter(repos, config) {
   router.post("/auth/signup", async (req, res) => {
     try {
       const { email, password, companyName } = req.body || {};
+      const rawRef = typeof (req.body || {}).ref === "string" ? req.body.ref.trim() : "";
+      const signupRef = /^QD-\d{1,9}$/.test(rawRef) ? rawRef : null;
       if (typeof email !== "string" || !EMAIL_RE.test(email)) {
         res.status(400).json({ success: false, error: "valid email required" });
         return;
@@ -3029,7 +4339,8 @@ function createAuthRouter(repos, config) {
         tenantId: tenant.id,
         email: email.toLowerCase(),
         passwordHash: await hashPassword(password),
-        createdAt: now
+        createdAt: now,
+        signupRef
       };
       await repos.tenants.create(tenant);
       await repos.users.create(user);
@@ -3060,15 +4371,22 @@ function createAuthRouter(repos, config) {
       }
       const isAdmin = config.adminUserIds.includes(user.id);
       const mfa = isAdmin ? await repos.mfa.get(user.id) : null;
-      if (isAdmin && mfa?.enabled) {
+      if (isAdmin && mfa?.enabled && config.adminMfaEnforced) {
         const pending = await createSession(repos, config, user, { pendingMfa: true, ttlMs: 10 * 60 * 1e3 });
         setSessionCookie(res, pending.token, 10 * 60 * 1e3, isSecureRequest(req, config));
-        res.json({ success: true, mfaRequired: true });
+        res.json({
+          success: true,
+          mfaRequired: true,
+          // Which mailbox a fallback code would go to, and whether that option
+          // can be delivered here. Never the full address.
+          emailHint: maskEmail(user.email),
+          emailCodeAvailable: emailCodeAvailable()
+        });
         return;
       }
       const { token } = await createSession(repos, config, user);
       setSessionCookie(res, token, config.sessionTtlHours * 60 * 60 * 1e3, isSecureRequest(req, config));
-      res.json({ success: true, tenantId: user.tenantId, email: user.email, userId: user.id, isAdmin, mfaSetupRequired: isAdmin && !mfa?.enabled });
+      res.json({ success: true, tenantId: user.tenantId, email: user.email, userId: user.id, isAdmin, mfaSetupRequired: isAdmin && config.adminMfaEnforced && !mfa?.enabled });
     } catch (err) {
       res.status(500).json({ success: false, error: err.message });
     }
@@ -3112,7 +4430,9 @@ function createAuthRouter(repos, config) {
       }
       const { verifySecondFactor: verifySecondFactor2 } = await Promise.resolve().then(() => (init_mfa(), mfa_exports));
       const result = await verifySecondFactor2(repos, config.profileFieldKey, session.userId, code);
-      if (!result.ok) {
+      const emailed = result.ok ? { ok: false } : await verifyEmailCode(repos, session.userId, code.trim());
+      const via = result.ok ? result.via ?? null : emailed.ok ? "email" : null;
+      if (!via) {
         mfaLimiter.hit(key);
         res.status(401).json({ success: false, error: "invalid_code" });
         return;
@@ -3125,9 +4445,56 @@ function createAuthRouter(repos, config) {
       }
       const full = await createSession(repos, config, user, { mfaVerified: true });
       setSessionCookie(res, full.token, config.sessionTtlHours * 60 * 60 * 1e3, isSecureRequest(req, config));
-      res.json({ success: true, via: result.via, recoveryCodesLeft: result.recoveryCodesLeft, userId: session.userId, tenantId: session.tenantId, email: user?.email, isAdmin: config.adminUserIds.includes(session.userId) });
+      res.json({ success: true, via, recoveryCodesLeft: result.recoveryCodesLeft, userId: session.userId, tenantId: session.tenantId, email: user?.email, isAdmin: config.adminUserIds.includes(session.userId) });
     } catch (err) {
       res.status(500).json({ success: false, error: err.message });
+    }
+  });
+  const emailCodePerUser = createRateLimiter(1, 6e4);
+  const emailCodePerAccount = createRateLimiter(5, 60 * 6e4);
+  router.post("/auth/mfa/email/send", async (req, res) => {
+    try {
+      const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
+      const session = token ? await repos.sessions.getByTokenHash(hashToken(token)) : null;
+      if (!session || !session.pendingMfa) {
+        res.status(401).json({ success: false, error: "mfa_not_pending" });
+        return;
+      }
+      if (session.expiresAt.getTime() <= Date.now()) {
+        await repos.sessions.delete(session.id);
+        res.status(401).json({ success: false, error: "mfa_pending_expired" });
+        return;
+      }
+      if (!emailCodeAvailable()) {
+        res.status(409).json({ success: false, error: "mfa_email_unavailable" });
+        return;
+      }
+      const user = await repos.users.getById(session.userId);
+      if (!user) {
+        res.status(401).json({ success: false, error: "not_authenticated" });
+        return;
+      }
+      if (!emailCodePerUser.allow(`mfa-email-user:${user.id}`) || !emailCodePerAccount.allow(`mfa-email-account:${user.email.toLowerCase()}`)) {
+        res.status(429).json({ success: false, error: "too_many_attempts" });
+        return;
+      }
+      const { code, expiresAt } = await issueEmailCode(repos, { userId: user.id, tenantId: user.tenantId, email: user.email });
+      const sent = await emailSender2.send(emailCodeMessage(user.email, code, EMAIL_CODE_TTL_MINUTES));
+      if (!sent.ok) {
+        await repos.mfaEmail.delete(user.id);
+        res.status(502).json({ success: false, error: "mfa_email_failed" });
+        return;
+      }
+      mfaLimiter.reset(`mfa:${user.id}`);
+      res.json({
+        success: true,
+        sent: true,
+        email: maskEmail(user.email),
+        expiresInMinutes: EMAIL_CODE_TTL_MINUTES,
+        expiresAt: expiresAt.toISOString()
+      });
+    } catch {
+      res.status(500).json({ success: false, error: "mfa_email_failed" });
     }
   });
   router.post("/auth/mfa/enroll/start", async (req, res) => {
@@ -3200,137 +4567,59 @@ function createAuthRouter(repos, config) {
   return router;
 }
 
-// src/lib/server/entitlement.ts
-var DAY_MS2 = 24 * 60 * 60 * 1e3;
-function emptyEntitlement(tenantId) {
+// src/lib/server/analysisAllowance.ts
+var MAX_GRANT_ANALYSES = 20;
+var MAX_BONUS_PER_PERIOD = 60;
+async function resolveAccount(repos, config, email, now) {
+  const address = typeof email === "string" ? email.trim().toLowerCase() : "";
+  if (!address.includes("@")) return null;
+  const user = await repos.users.getByEmail(address).catch(() => null);
+  if (!user) return null;
+  const entitlement2 = await repos.entitlements.get(user.tenantId).catch(() => null);
+  const onFreemium = freemiumBaselineApplies(entitlement2, config, now);
   return {
-    tenantId,
-    planId: null,
-    status: null,
-    currentPeriodEnd: null,
-    cancelAtPeriodEnd: false,
-    providerName: null,
-    providerSubscriptionRef: null,
-    refundedAt: null,
-    lastEventAt: null,
-    lastEventId: null,
-    updatedAt: /* @__PURE__ */ new Date()
+    tenantId: user.tenantId,
+    email: user.email,
+    periodKey: onFreemium ? currentPeriodKey(now) : usagePeriodKey(entitlement2, now),
+    entitlement: entitlement2
   };
 }
-function effectiveStatus(ent, now, graceDays) {
-  if (!ent || !ent.status) return "none";
-  if (ent.planId === "test_cohort" && (!ent.currentPeriodEnd || now.getTime() >= ent.currentPeriodEnd.getTime())) return "cancelled";
-  if (ent.status === "cancelled") return "cancelled";
-  if (ent.currentPeriodEnd && now.getTime() > ent.currentPeriodEnd.getTime()) {
-    if (ent.cancelAtPeriodEnd) return "cancelled";
-    const graceEnd = ent.currentPeriodEnd.getTime() + graceDays * DAY_MS2;
-    return now.getTime() > graceEnd ? "cancelled" : "past_due";
-  }
-  return ent.status;
+async function snapshotOf(repos, config, account, now) {
+  const usage = await repos.usage.get(account.tenantId, account.periodKey);
+  const included = includedAnalysesFor(account.entitlement, config, now);
+  const bonus = bonusAnalysesOf(usage);
+  return {
+    email: account.email,
+    periodKey: account.periodKey,
+    used: usage.analyses,
+    included,
+    bonus,
+    remaining: Math.max(0, included + bonus - usage.analyses),
+    planId: account.entitlement?.planId ?? null,
+    status: entitlementStatus(account.entitlement, config, now)
+  };
 }
-function entitlementStatus(ent, config, now = /* @__PURE__ */ new Date()) {
-  if (ent?.planId === "test_cohort" && (!config.betaCampaign || ent.providerSubscriptionRef !== `beta:${config.betaCampaign.id}` || now < new Date(config.betaCampaign.startsAt) || now >= new Date(config.betaCampaign.endsAt))) return "cancelled";
-  return effectiveStatus(ent, now, config.pastDueGraceDays);
+async function allowanceFor(repos, config, email, now = /* @__PURE__ */ new Date()) {
+  const account = await resolveAccount(repos, config, email, now);
+  return account ? snapshotOf(repos, config, account, now) : null;
 }
-function freemiumBaselineApplies(ent, config, now = /* @__PURE__ */ new Date()) {
-  const status = entitlementStatus(ent, config, now);
-  return status === "none" || status === "cancelled" || status === "past_due";
-}
-var FREEMIUM_INCLUDED_ANALYSES = 3;
-async function applyBillingEvent(repos, evt, now = /* @__PURE__ */ new Date()) {
-  if (!evt.tenantId) return { applied: false, reason: "tenant_unbound", entitlement: emptyEntitlement("") };
-  if (!await repos.tenants.getById(evt.tenantId)) return { applied: false, reason: "tenant_missing", entitlement: emptyEntitlement(evt.tenantId) };
-  if (await repos.billingEvents.has(evt.eventId)) {
-    const current2 = await repos.entitlements.get(evt.tenantId) || emptyEntitlement(evt.tenantId);
-    return { applied: false, reason: "duplicate", entitlement: current2 };
+async function grantAnalyses(repos, config, input, now = /* @__PURE__ */ new Date()) {
+  const amount = typeof input.amount === "number" ? input.amount : Number(input.amount);
+  if (!Number.isFinite(amount) || !Number.isInteger(amount) || amount < 1) {
+    return { ok: false, error: "whole_number_of_analyses_required" };
   }
-  const current = await repos.entitlements.get(evt.tenantId) || emptyEntitlement(evt.tenantId);
-  const isStale = current.lastEventAt && (evt.occurredAt.getTime() < current.lastEventAt.getTime() || evt.occurredAt.getTime() === current.lastEventAt.getTime() && current.lastEventId !== null && evt.eventId <= current.lastEventId);
-  if (isStale) {
-    await repos.billingEvents.record({
-      eventId: evt.eventId,
-      provider: evt.provider,
-      type: evt.type,
-      tenantId: evt.tenantId,
-      occurredAt: evt.occurredAt,
-      receivedAt: now
-    });
-    return { applied: false, reason: "stale", entitlement: current };
+  if (amount > MAX_GRANT_ANALYSES) return { ok: false, error: "amount_out_of_range" };
+  const account = await resolveAccount(repos, config, input.email, now);
+  if (!account) return { ok: false, error: "account_not_found" };
+  const confirmation = typeof input.confirmation === "string" ? input.confirmation.trim().toLowerCase() : "";
+  if (confirmation !== account.email.toLowerCase()) {
+    return { ok: false, error: "confirmation_must_name_the_account", account: { email: account.email } };
   }
-  const next = { ...current, lastEventAt: evt.occurredAt, lastEventId: evt.eventId, updatedAt: now };
-  const defaultPeriodEnd = new Date(evt.occurredAt.getTime() + 31 * DAY_MS2);
-  switch (evt.type) {
-    case "subscription.activated":
-      next.status = "active";
-      next.planId = evt.planId || next.planId;
-      next.providerName = evt.provider;
-      next.providerSubscriptionRef = evt.subscriptionRef || next.providerSubscriptionRef;
-      next.currentPeriodEnd = evt.periodEnd || next.currentPeriodEnd || defaultPeriodEnd;
-      next.cancelAtPeriodEnd = false;
-      next.refundedAt = null;
-      break;
-    case "subscription.renewed":
-      next.status = "active";
-      next.planId = evt.planId || next.planId;
-      next.providerName = evt.provider;
-      next.providerSubscriptionRef = evt.subscriptionRef || next.providerSubscriptionRef;
-      next.currentPeriodEnd = evt.periodEnd || next.currentPeriodEnd || defaultPeriodEnd;
-      next.cancelAtPeriodEnd = false;
-      break;
-    case "subscription.payment_failed":
-      next.status = "past_due";
-      break;
-    case "subscription.cancellation_scheduled":
-      next.cancelAtPeriodEnd = true;
-      break;
-    case "subscription.cancelled":
-      next.status = "cancelled";
-      next.cancelAtPeriodEnd = false;
-      break;
-    case "subscription.refunded":
-      next.status = "cancelled";
-      next.cancelAtPeriodEnd = false;
-      next.refundedAt = evt.occurredAt;
-      break;
-  }
-  await repos.entitlements.put(next);
-  await repos.billingEvents.record({
-    eventId: evt.eventId,
-    provider: evt.provider,
-    type: evt.type,
-    tenantId: evt.tenantId,
-    occurredAt: evt.occurredAt,
-    receivedAt: now
-  });
-  return { applied: true, entitlement: next };
-}
-async function authorizeAndConsume(repos, config, tenantId, action, now = /* @__PURE__ */ new Date()) {
-  const ent = await repos.entitlements.get(tenantId);
-  const status = entitlementStatus(ent, config, now);
-  if (freemiumBaselineApplies(ent, config, now)) {
-    if (action !== "analysis") return { allowed: false, reason: "no_subscription", status };
-    const usage = await repos.usage.get(tenantId, currentPeriodKey(now));
-    if (usage.analyses >= FREEMIUM_INCLUDED_ANALYSES) return { allowed: false, reason: "freemium_limit_reached", status };
-    const claim2 = await repos.usage.tryConsume(tenantId, currentPeriodKey(now), "analyses", FREEMIUM_INCLUDED_ANALYSES);
-    if (!claim2.allowed) return { allowed: false, reason: "no_subscription", status };
-    return { allowed: true, status, periodKey: currentPeriodKey(now) };
-  }
-  if (status === "cancelled" || status === "past_due") {
-    return { allowed: false, reason: "subscription_inactive", status };
-  }
-  const plan = getPlan(ent?.planId, config.plans);
-  if (!plan) return { allowed: false, reason: "unknown_plan", status };
-  const limit = ent?.planId === "test_cohort" ? action === "analysis" ? 20 : 0 : action === "analysis" ? plan.includedAnalyses : plan.includedSerpapiLookups;
-  const field = action === "analysis" ? "analyses" : "serpapiLookups";
-  const claim = await repos.usage.tryConsume(tenantId, usagePeriodKey(ent, now), field, limit);
-  if (!claim.allowed) return { allowed: false, reason: "plan_limit_reached", status };
-  return { allowed: true, status, periodKey: usagePeriodKey(ent, now) };
-}
-function usagePeriodKey(ent, now = /* @__PURE__ */ new Date()) {
-  return ent?.planId === "test_cohort" ? "beta_pilot_v1" : currentPeriodKey(now);
-}
-function currentPeriodKey(now = /* @__PURE__ */ new Date()) {
-  return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+  const before = await snapshotOf(repos, config, account, now);
+  if (before.bonus + amount > MAX_BONUS_PER_PERIOD) return { ok: false, error: "period_bonus_cap_reached" };
+  await repos.usage.grant(account.tenantId, account.periodKey, amount);
+  const after = await snapshotOf(repos, config, account, now);
+  return { ok: true, amount, before, after };
 }
 
 // src/lib/server/billing.ts
@@ -3710,7 +4999,16 @@ function seedRequirementsForTender(input) {
 }
 
 // src/lib/server/foundation.ts
-import { randomBytes as randomBytes6, createHash as createHash4 } from "node:crypto";
+import { randomBytes as randomBytes6, createHash as createHash5 } from "node:crypto";
+
+// src/lib/server/accountRemoval.ts
+function removalBlockReason(input) {
+  if (input.targetUserId === input.actorUserId) return "cannot_remove_own_account";
+  if (input.targetIsAdmin && input.otherExistingAdminCount === 0) return "last_admin_account";
+  return null;
+}
+
+// src/lib/server/foundation.ts
 var CONSUMED = /* @__PURE__ */ Symbol.for("tenderagent.consumed");
 function markConsumed(req, action, periodKey) {
   req[CONSUMED] = { ...req[CONSUMED], [action]: periodKey };
@@ -3790,7 +5088,7 @@ function createFoundation(options = {}) {
       if (!res.headersSent && !res.destroyed) res.status(err.status).json({ success: false, error: err.code });
     });
   };
-  const authRouter = createAuthRouter(repos, config);
+  const authRouter = createAuthRouter(repos, config, { emailSender: options.emailSender });
   const webhookRouter = createWebhookRouter(providers, repos);
   const originCheckMiddleware = (req, res, next) => {
     if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) return next();
@@ -3877,6 +5175,40 @@ function createFoundation(options = {}) {
       res.status(500).json({ success: false, error: err.message });
     }
   });
+  adminRouter.get("/paid-clients", requireAdmin, async (req, res) => {
+    try {
+      const raw2 = await repos.stats.paidClients();
+      const now = /* @__PURE__ */ new Date();
+      const clients = raw2.flatMap((r) => {
+        const plan = getPlan(r.entitlement.planId, config.plans);
+        if (!plan || plan.priceCentsZAR <= 0) return [];
+        const times = r.events.map((e) => +new Date(e.occurredAt));
+        return [{
+          tenantId: r.entitlement.tenantId,
+          email: r.email,
+          companyName: r.companyName,
+          plan: plan.name,
+          planId: plan.id,
+          amountZAR: plan.priceCentsZAR / 100,
+          interval: plan.interval,
+          status: entitlementStatus(r.entitlement, config, now),
+          rawStatus: r.entitlement.status,
+          startedAt: times.length ? new Date(Math.min(...times)).toISOString() : null,
+          nextRenewal: r.entitlement.currentPeriodEnd ? new Date(r.entitlement.currentPeriodEnd).toISOString() : null,
+          cancelAtPeriodEnd: r.entitlement.cancelAtPeriodEnd,
+          refundedAt: r.entitlement.refundedAt ? new Date(r.entitlement.refundedAt).toISOString() : null,
+          provider: r.entitlement.providerName,
+          subscriptionRef: r.entitlement.providerSubscriptionRef,
+          lastChangedAt: new Date(r.entitlement.updatedAt).toISOString(),
+          audit: r.events.slice(0, 25).map((e) => ({ at: new Date(e.occurredAt).toISOString(), type: e.type, provider: e.provider, eventId: e.eventId }))
+        }];
+      }).sort((a, b) => (b.startedAt || "").localeCompare(a.startedAt || ""));
+      console.log(`[admin] paid-clients viewed by=${req.auth.userId} rows=${clients.length}`);
+      res.json({ success: true, clients });
+    } catch (err) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
   const pilotOperatorAttempts = /* @__PURE__ */ new Map();
   const pilotWriteLimit = (req, res, next) => {
     const now = Date.now();
@@ -3900,6 +5232,70 @@ function createFoundation(options = {}) {
       res.json({ success: true, campaign: await repos.pilot.campaign(), accounts: await repos.pilot.accounts(query), changes: await repos.pilot.changes(), legacyConfigured: Boolean(config.betaCampaign && !config.betaCampaign.managed) });
     } catch {
       res.status(503).json({ success: false, error: "pilot_status_unavailable" });
+    }
+  });
+  adminRouter.get("/accounts/removed", requireAdmin, async (_req, res) => {
+    if (!repos.accountRemoval) {
+      res.status(409).json({ success: false, error: "account_removal_unavailable" });
+      return;
+    }
+    try {
+      res.json({ success: true, removed: await repos.accountRemoval.list(20) });
+    } catch {
+      res.status(503).json({ success: false, error: "removed_list_unavailable" });
+    }
+  });
+  adminRouter.post("/accounts/remove", requireAdmin, pilotWriteLimit, async (req, res) => {
+    if (!repos.accountRemoval) {
+      res.status(409).json({ success: false, error: "account_removal_unavailable" });
+      return;
+    }
+    const { userId, tenantId, confirmation } = req.body || {};
+    if (typeof userId !== "string" || typeof tenantId !== "string") {
+      res.status(400).json({ success: false, error: "account_required" });
+      return;
+    }
+    const target = await repos.users.getById(userId).catch(() => null);
+    const tenant = await repos.tenants.getById(tenantId).catch(() => null);
+    if (!target || !tenant || target.tenantId !== tenantId) {
+      res.status(404).json({ success: false, error: "account_not_found" });
+      return;
+    }
+    if (typeof confirmation !== "string" || confirmation.trim().toLowerCase() !== target.email.toLowerCase()) {
+      res.status(400).json({ success: false, error: "confirmation_must_name_the_account", account: { email: target.email, companyName: tenant.companyName } });
+      return;
+    }
+    const targetIsAdmin = config.adminUserIds.includes(target.id);
+    const otherExistingAdminCount = targetIsAdmin ? (await Promise.all(config.adminUserIds.filter((id) => id !== target.id).map((id) => repos.users.getById(id).catch(() => null)))).filter(Boolean).length : 0;
+    const blocked = removalBlockReason({
+      targetUserId: target.id,
+      actorUserId: req.auth.userId,
+      targetIsAdmin,
+      otherExistingAdminCount
+    });
+    if (blocked) {
+      res.status(400).json({ success: false, error: blocked });
+      return;
+    }
+    const actor = await repos.users.getById(req.auth.userId).catch(() => null);
+    try {
+      const removed = await coordinator.run(target.tenantId, true, async () => {
+        const result = await repos.accountRemoval.remove(
+          { userId: target.id, tenantId: target.tenantId, email: target.email, companyName: tenant.companyName },
+          { userId: req.auth.userId, email: actor?.email || "" },
+          /* @__PURE__ */ new Date()
+        );
+        options.eraseEphemeral?.(target.tenantId);
+        return result;
+      });
+      res.json({ success: true, removed });
+    } catch (err) {
+      if (err instanceof AccountDeletionError) {
+        res.status(err.status).json({ success: false, error: err.code });
+        return;
+      }
+      const code = err?.message === "account_not_found" ? "account_not_found" : err?.message === "billing_resolution_required" ? "billing_resolution_required" : "account_removal_unconfirmed";
+      res.status(code === "account_not_found" ? 404 : code === "billing_resolution_required" ? 409 : 503).json({ success: false, error: code });
     }
   });
   adminRouter.post("/beta/start", requireAdmin, pilotWriteLimit, async (req, res) => {
@@ -3952,7 +5348,7 @@ function createFoundation(options = {}) {
         return;
       }
       const code = randomBytes6(24).toString("base64url");
-      await repos.pilot.issue({ userId, tenantId, campaignId: campaign2.id, codeHash: createHash4("sha256").update(code).digest("hex"), issuedBy: req.auth.userId, issuedAt: (/* @__PURE__ */ new Date()).toISOString(), redeemedAt: null });
+      await repos.pilot.issue({ userId, tenantId, campaignId: campaign2.id, codeHash: createHash5("sha256").update(code).digest("hex"), issuedBy: req.auth.userId, issuedAt: (/* @__PURE__ */ new Date()).toISOString(), redeemedAt: null });
       res.json({ success: true, code, userId, tenantId, endsAt: campaign2.endsAt });
     } catch {
       await repos.pilot.failure(req.auth.userId, "issue_failed", /* @__PURE__ */ new Date()).catch(() => void 0);
@@ -4009,6 +5405,39 @@ function createFoundation(options = {}) {
       res.status(500).json({ success: false, error: err.message });
     }
   });
+  adminRouter.get("/analyses", requireAdmin, async (req, res) => {
+    const email = typeof req.query.email === "string" ? req.query.email : "";
+    if (!email.includes("@")) {
+      res.status(400).json({ success: false, error: "valid_email_required" });
+      return;
+    }
+    try {
+      const allowance = await allowanceFor(repos, config, email, /* @__PURE__ */ new Date());
+      if (!allowance) {
+        res.status(404).json({ success: false, error: "account_not_found" });
+        return;
+      }
+      console.log(`[admin] analyses viewed by=${req.auth.userId} account=${allowance.email}`);
+      res.json({ success: true, allowance, maxGrant: MAX_GRANT_ANALYSES, maxBonus: MAX_BONUS_PER_PERIOD });
+    } catch {
+      res.status(503).json({ success: false, error: "allowance_unavailable" });
+    }
+  });
+  adminRouter.post("/analyses/grant", requireAdmin, pilotWriteLimit, async (req, res) => {
+    const now = /* @__PURE__ */ new Date();
+    try {
+      const result = await grantAnalyses(repos, config, req.body || {}, now);
+      if (!result.ok) {
+        const status = result.error === "account_not_found" ? 404 : result.error === "period_bonus_cap_reached" ? 409 : 400;
+        res.status(status).json({ success: false, error: result.error, ...result.account ? { account: result.account } : {} });
+        return;
+      }
+      console.log(`[admin] analyses GRANT by=${req.auth.userId} account=${result.before.email} amount=${result.amount} period=${result.before.periodKey} used=${result.before.used} included=${result.before.included} bonus=${result.before.bonus}->${result.after.bonus} at=${now.toISOString()}`);
+      res.json({ success: true, amount: result.amount, allowance: result.after });
+    } catch {
+      res.status(503).json({ success: false, error: "grant_unconfirmed" });
+    }
+  });
   const accountRouter = Router3();
   const deletionAttempts = /* @__PURE__ */ new Map();
   accountRouter.delete("/account", async (req, res) => {
@@ -4063,6 +5492,7 @@ function createFoundation(options = {}) {
     const onFreemium = freemiumBaselineApplies(ent, config, now);
     const usage = await repos.usage.get(req.auth.tenantId, onFreemium ? currentPeriodKey(now) : usagePeriodKey(ent, now));
     const plan = getPlan(ent?.planId, config.plans);
+    const bonus = bonusAnalysesOf(usage);
     res.json({
       success: true,
       account: {
@@ -4077,10 +5507,10 @@ function createFoundation(options = {}) {
         tenantId: req.auth.tenantId,
         email: req.auth.email,
         entitlement: ent ? { ...ent, effectiveStatus: entitlementStatus(ent, config, now) } : { effectiveStatus: "none" },
-        freemium: onFreemium ? { includedAnalyses: FREEMIUM_INCLUDED_ANALYSES, resetsAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString() } : null,
-        usage,
+        freemium: onFreemium ? { includedAnalyses: FREEMIUM_INCLUDED_ANALYSES + bonus, resetsAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString() } : null,
+        usage: { ...usage, bonusAnalyses: bonus },
         // Own plan's usage allowances only. No plan catalog or pricing here.
-        allowances: plan ? { includedAnalyses: ent?.planId === "test_cohort" ? 20 : plan.includedAnalyses, includedSerpapiLookups: ent?.planId === "test_cohort" ? 0 : plan.includedSerpapiLookups } : null
+        allowances: plan ? { includedAnalyses: (ent?.planId === "test_cohort" ? TEST_COHORT_INCLUDED_ANALYSES : plan.includedAnalyses) + (onFreemium ? 0 : bonus), includedSerpapiLookups: ent?.planId === "test_cohort" ? 0 : plan.includedSerpapiLookups } : null
       }
     });
   });
@@ -4103,7 +5533,7 @@ function createFoundation(options = {}) {
         return;
       }
       try {
-        const ent = await repos.pilot.redeem(key, createHash4("sha256").update(code).digest("hex"), now);
+        const ent = await repos.pilot.redeem(key, createHash5("sha256").update(code).digest("hex"), now);
         if (entitlementStatus(ent, config, /* @__PURE__ */ new Date()) !== "active") {
           res.status(409).json({ success: false, error: "beta_access_unavailable" });
           return;
@@ -4114,7 +5544,7 @@ function createFoundation(options = {}) {
       }
       return;
     }
-    if (!c || !repos.beta || now < new Date(c.startsAt) || now >= new Date(c.endsAt) || typeof code !== "string" || code.length < 24 || code.length > 256 || !c.invites.some((i) => i.userId === key && i.codeHash === createHash4("sha256").update(code).digest("hex"))) {
+    if (!c || !repos.beta || now < new Date(c.startsAt) || now >= new Date(c.endsAt) || typeof code !== "string" || code.length < 24 || code.length > 256 || !c.invites.some((i) => i.userId === key && i.codeHash === createHash5("sha256").update(code).digest("hex"))) {
       res.status(400).json({ success: false, error: "invalid_or_expired_beta_code" });
       return;
     }
@@ -4413,7 +5843,8 @@ var UserSchema = new Schema({
   tenantId: { type: String, index: true },
   email: { type: String, unique: true, index: true },
   passwordHash: String,
-  createdAt: Date
+  createdAt: Date,
+  signupRef: { type: String, default: null }
 }, { versionKey: false });
 var SessionSchema = new Schema({
   _id: String,
@@ -4461,7 +5892,8 @@ var UsageSchema = new Schema({
   tenantId: String,
   periodKey: String,
   analyses: Number,
-  serpapiLookups: Number
+  serpapiLookups: Number,
+  bonusAnalyses: Number
 }, { versionKey: false });
 var ProfileSchema = new Schema({ _id: String, profile: Schema.Types.Mixed, updatedAt: Date }, { versionKey: false });
 var ApplicationSchema = new Schema({
@@ -4509,7 +5941,7 @@ function createMongoRepos() {
     users: {
       async create(u) {
         try {
-          await m.User.create({ _id: u.id, tenantId: u.tenantId, email: u.email.toLowerCase(), passwordHash: u.passwordHash, createdAt: u.createdAt });
+          await m.User.create({ _id: u.id, tenantId: u.tenantId, email: u.email.toLowerCase(), passwordHash: u.passwordHash, createdAt: u.createdAt, signupRef: u.signupRef ?? null });
         } catch (err) {
           if (err?.code === 11e3) throw new Error("email_already_registered");
           throw err;
@@ -4629,6 +6061,16 @@ function createMongoRepos() {
         const current = await m.Usage.findById(_id).lean();
         return { allowed: false, counter: current ? { ...strip(current), tenantId, periodKey } : { tenantId, periodKey, analyses: 0, serpapiLookups: 0 } };
       },
+      async grant(tenantId, periodKey, amount) {
+        const _id = `${tenantId}:${periodKey}`;
+        const add = Math.max(0, Math.trunc(amount) || 0);
+        const d = await m.Usage.findByIdAndUpdate(
+          _id,
+          { $inc: { bonusAnalyses: add }, $setOnInsert: { tenantId, periodKey } },
+          { upsert: true, new: true }
+        ).lean();
+        return { ...strip(d), tenantId, periodKey };
+      },
       async release(tenantId, periodKey, field) {
         const _id = `${tenantId}:${periodKey}`;
         const d = await m.Usage.findOneAndUpdate(
@@ -4673,6 +6115,23 @@ function createMongoRepos() {
       }
     },
     stats: {
+      async paidClients() {
+        const [ents, users, tenants, evs] = await Promise.all([
+          m.Entitlement.find().lean(),
+          m.User.find().sort({ createdAt: 1 }).lean(),
+          m.Tenant.find().lean(),
+          m.BillingEvent.find().sort({ occurredAt: -1 }).lean()
+        ]);
+        return ents.map((d) => {
+          const tid = String(d._id);
+          return {
+            entitlement: withKey(d, "tenantId", tid),
+            email: users.find((u) => u.tenantId === tid)?.email ?? null,
+            companyName: tenants.find((t) => String(t._id) === tid)?.companyName ?? null,
+            events: evs.filter((e) => e.tenantId === tid).map((e) => ({ eventId: String(e._id), provider: e.provider, type: e.type, occurredAt: e.occurredAt, receivedAt: e.receivedAt }))
+          };
+        });
+      },
       async overview(periodKey) {
         const [tenants, users, entAgg, usageAgg] = await Promise.all([
           m.Tenant.countDocuments(),
@@ -4754,14 +6213,14 @@ function createPostgresPilot(pool) {
       });
     },
     async accounts(query) {
-      const rows = (await pool.query(`SELECT u.id,u.tenant_id,u.email,t.company_name,e.status,e.plan_id,e.current_period_end,i.issued_at,i.redeemed_at,COALESCE(usage.analyses,0) AS analyses,COALESCE(usage.serpapi_lookups,0) AS lookups,CASE WHEN p.tenant_id IS NULL THEN false ELSE true END AS has_profile
+      const rows = (await pool.query(`SELECT u.id,u.tenant_id,u.email,u.signup_ref,t.company_name,e.status,e.plan_id,e.current_period_end,i.issued_at,i.redeemed_at,COALESCE(usage.analyses,0) AS analyses,COALESCE(usage.serpapi_lookups,0) AS lookups,CASE WHEN p.tenant_id IS NULL THEN false ELSE true END AS has_profile
         FROM foundation_users u JOIN foundation_tenants t ON t.id=u.tenant_id
         LEFT JOIN foundation_entitlements e ON e.tenant_id=u.tenant_id
         LEFT JOIN foundation_beta_invites i ON i.user_id=u.id
         LEFT JOIN foundation_profiles p ON p.tenant_id=u.tenant_id
         LEFT JOIN foundation_usage_counters usage ON usage.tenant_id=u.tenant_id AND usage.period_key='beta_pilot_v1'
         WHERE u.email ILIKE $1 OR t.company_name ILIKE $1 ORDER BY u.created_at DESC,u.id LIMIT 50`, [`%${query}%`])).rows;
-      return rows.map((r) => ({ userId: r.id, tenantId: r.tenant_id, email: r.email, companyName: r.company_name, status: r.plan_id === "test_cohort" && (!r.current_period_end || new Date(r.current_period_end) <= /* @__PURE__ */ new Date()) ? "cancelled" : r.status || "none", planId: r.plan_id || null, analyses: Number(r.analyses), lookups: Number(r.lookups), hasSavedProfile: r.has_profile, issuedAt: r.issued_at ? new Date(r.issued_at).toISOString() : null, redeemedAt: r.redeemed_at ? new Date(r.redeemed_at).toISOString() : null }));
+      return rows.map((r) => ({ userId: r.id, tenantId: r.tenant_id, email: r.email, companyName: r.company_name, status: r.plan_id === "test_cohort" && (!r.current_period_end || new Date(r.current_period_end) <= /* @__PURE__ */ new Date()) ? "cancelled" : r.status || "none", planId: r.plan_id || null, analyses: Number(r.analyses), lookups: Number(r.lookups), hasSavedProfile: r.has_profile, issuedAt: r.issued_at ? new Date(r.issued_at).toISOString() : null, redeemedAt: r.redeemed_at ? new Date(r.redeemed_at).toISOString() : null, signupRef: r.signup_ref || null }));
     },
     async issue(i) {
       await transaction(async (db) => {
@@ -4859,8 +6318,12 @@ CREATE TABLE IF NOT EXISTS foundation_usage_counters (
   period_key text NOT NULL,
   analyses integer NOT NULL DEFAULT 0,
   serpapi_lookups integer NOT NULL DEFAULT 0,
+  bonus_analyses integer NOT NULL DEFAULT 0,
   PRIMARY KEY (tenant_id, period_key)
 );
+-- Additive: operator analysis grants. Consumed counts are never rewritten, so
+-- an existing database keeps its history and only gains the new column.
+ALTER TABLE foundation_usage_counters ADD COLUMN IF NOT EXISTS bonus_analyses integer NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS foundation_profiles (
   tenant_id text PRIMARY KEY,
   profile jsonb NOT NULL,
@@ -4894,6 +6357,26 @@ async function ensurePostgresSchema(pool) {
   await pool.query(`ALTER TABLE foundation_sessions ADD COLUMN IF NOT EXISTS mfa_verified boolean NOT NULL DEFAULT false`);
   await pool.query(`ALTER TABLE foundation_sessions ADD COLUMN IF NOT EXISTS pending_mfa boolean NOT NULL DEFAULT false`);
   await pool.query(`ALTER TABLE foundation_mfa ADD COLUMN IF NOT EXISTS last_totp_counter bigint NOT NULL DEFAULT -1`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS foundation_mfa_email_codes (
+  user_id text PRIMARY KEY,
+  tenant_id text NOT NULL,
+  email text NOT NULL,
+  code_hash text NOT NULL,
+  attempts integer NOT NULL DEFAULT 0,
+  issued_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL
+)`);
+  await pool.query(`ALTER TABLE foundation_users ADD COLUMN IF NOT EXISTS signup_ref text`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS foundation_account_removals (
+  id text PRIMARY KEY,
+  user_id text NOT NULL,
+  tenant_id text NOT NULL,
+  email text NOT NULL,
+  company_name text NOT NULL DEFAULT '',
+  removed_at timestamptz NOT NULL,
+  removed_by_user_id text NOT NULL,
+  removed_by_email text NOT NULL
+)`);
 }
 async function connectPostgres(uri, enableDeletionConstraints = false) {
   const ssl = process.env.PGSSL === "disable" ? false : { rejectUnauthorized: true };
@@ -4914,7 +6397,7 @@ async function connectPostgres(uri, enableDeletionConstraints = false) {
   }
 }
 async function ensureTenantForeignKeys(pool) {
-  for (const table of ["users", "sessions", "entitlements", "billing_events", "usage_counters", "profiles", "applications", "mfa"]) {
+  for (const table of ["users", "sessions", "entitlements", "billing_events", "usage_counters", "profiles", "applications", "mfa", "mfa_email_codes"]) {
     const name = `foundation_${table}_tenant_live`;
     await pool.query(`DO $$ BEGIN
       IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '${name}' AND conrelid = 'foundation_${table}'::regclass) THEN
@@ -4987,7 +6470,8 @@ function toUsage(row) {
     tenantId: row.tenant_id,
     periodKey: row.period_key,
     analyses: Number(row.analyses),
-    serpapiLookups: Number(row.serpapi_lookups)
+    serpapiLookups: Number(row.serpapi_lookups),
+    bonusAnalyses: Number(row.bonus_analyses || 0)
   };
 }
 function toApplication(row) {
@@ -5005,6 +6489,8 @@ function toApplication(row) {
 function createPostgresRepos(pool, tenantConstraintsReady = false) {
   return {
     pilot: typeof pool.connect === "function" ? createPostgresPilot(pool) : void 0,
+    feedSnapshot: createPostgresFeedSnapshotStore(pool),
+    tenderArchive: createPostgresTenderArchive(pool),
     accountDeletion: tenantConstraintsReady && typeof pool.connect === "function" ? {
       erase: (tenantId) => erasePostgresTenant(pool, tenantId)
     } : void 0,
@@ -5056,8 +6542,8 @@ function createPostgresRepos(pool, tenantConstraintsReady = false) {
       async create(u) {
         try {
           await pool.query(
-            "INSERT INTO foundation_users (id, tenant_id, email, password_hash, created_at) VALUES ($1, $2, $3, $4, $5)",
-            [u.id, u.tenantId, u.email.toLowerCase(), u.passwordHash, u.createdAt]
+            "INSERT INTO foundation_users (id, tenant_id, email, password_hash, created_at, signup_ref) VALUES ($1, $2, $3, $4, $5, $6)",
+            [u.id, u.tenantId, u.email.toLowerCase(), u.passwordHash, u.createdAt, u.signupRef ?? null]
           );
         } catch (err) {
           if (err?.code === "23505") throw new Error("email_already_registered");
@@ -5067,12 +6553,52 @@ function createPostgresRepos(pool, tenantConstraintsReady = false) {
       async getByEmail(email) {
         const { rows } = await pool.query("SELECT * FROM foundation_users WHERE email = $1", [email.toLowerCase()]);
         const r = rows[0];
-        return r ? { id: r.id, tenantId: r.tenant_id, email: r.email, passwordHash: r.password_hash, createdAt: asDate(r.created_at) } : null;
+        return r ? { id: r.id, tenantId: r.tenant_id, email: r.email, passwordHash: r.password_hash, createdAt: asDate(r.created_at), signupRef: r.signup_ref ?? null } : null;
       },
       async getById(id) {
         const { rows } = await pool.query("SELECT * FROM foundation_users WHERE id = $1", [id]);
         const r = rows[0];
-        return r ? { id: r.id, tenantId: r.tenant_id, email: r.email, passwordHash: r.password_hash, createdAt: asDate(r.created_at) } : null;
+        return r ? { id: r.id, tenantId: r.tenant_id, email: r.email, passwordHash: r.password_hash, createdAt: asDate(r.created_at), signupRef: r.signup_ref ?? null } : null;
+      }
+    },
+    mfaEmail: {
+      async put(rec) {
+        await pool.query(
+          `INSERT INTO foundation_mfa_email_codes (user_id, tenant_id, email, code_hash, attempts, issued_at, expires_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           ON CONFLICT (user_id) DO UPDATE SET tenant_id=$2, email=$3, code_hash=$4, attempts=$5, issued_at=$6, expires_at=$7`,
+          [rec.userId, rec.tenantId, rec.email, rec.codeHash, rec.attempts, rec.issuedAt, rec.expiresAt]
+        );
+      },
+      async get(userId) {
+        const { rows } = await pool.query("SELECT * FROM foundation_mfa_email_codes WHERE user_id = $1", [userId]);
+        const r = rows[0];
+        return r ? {
+          userId: r.user_id,
+          tenantId: r.tenant_id,
+          email: r.email,
+          codeHash: r.code_hash,
+          attempts: Number(r.attempts ?? 0),
+          issuedAt: asDate(r.issued_at),
+          expiresAt: asDate(r.expires_at)
+        } : null;
+      },
+      async consumeIfMatches(userId, codeHash, now) {
+        const { rows } = await pool.query(
+          "DELETE FROM foundation_mfa_email_codes WHERE user_id = $1 AND code_hash = $2 AND expires_at > $3 RETURNING user_id",
+          [userId, codeHash, now]
+        );
+        return rows.length === 1;
+      },
+      async recordFailure(userId) {
+        const { rows } = await pool.query(
+          "UPDATE foundation_mfa_email_codes SET attempts = attempts + 1 WHERE user_id = $1 RETURNING attempts",
+          [userId]
+        );
+        return Number(rows[0]?.attempts ?? 0);
+      },
+      async delete(userId) {
+        await pool.query("DELETE FROM foundation_mfa_email_codes WHERE user_id = $1", [userId]);
       }
     },
     mfa: {
@@ -5270,6 +6796,16 @@ function createPostgresRepos(pool, tenantConstraintsReady = false) {
         if (rows[0]) return { allowed: true, counter: toUsage(rows[0]) };
         return { allowed: false, counter: await this.get(tenantId, periodKey) };
       },
+      async grant(tenantId, periodKey, amount) {
+        const add = Math.max(0, Math.trunc(amount) || 0);
+        const { rows } = await pool.query(
+          `INSERT INTO foundation_usage_counters (tenant_id, period_key, bonus_analyses) VALUES ($1, $2, $3)
+           ON CONFLICT (tenant_id, period_key) DO UPDATE SET bonus_analyses = foundation_usage_counters.bonus_analyses + $3
+           RETURNING *`,
+          [tenantId, periodKey, add]
+        );
+        return toUsage(rows[0]);
+      },
       async release(tenantId, periodKey, field) {
         const col = USAGE_COLUMN[field];
         await pool.query(
@@ -5345,6 +6881,29 @@ function createPostgresRepos(pool, tenantConstraintsReady = false) {
       }
     },
     stats: {
+      async paidClients() {
+        const ents = await pool.query(`SELECT e.*, t.company_name, (SELECT u.email FROM foundation_users u WHERE u.tenant_id = e.tenant_id ORDER BY u.created_at LIMIT 1) AS email
+          FROM foundation_entitlements e LEFT JOIN foundation_tenants t ON t.id = e.tenant_id`);
+        const evs = await pool.query("SELECT * FROM foundation_billing_events ORDER BY occurred_at DESC");
+        return ents.rows.map((r) => ({
+          entitlement: {
+            tenantId: r.tenant_id,
+            planId: r.plan_id,
+            status: r.status,
+            currentPeriodEnd: asDateOrNull(r.current_period_end),
+            cancelAtPeriodEnd: Boolean(r.cancel_at_period_end),
+            providerName: r.provider_name,
+            providerSubscriptionRef: r.provider_subscription_ref,
+            refundedAt: asDateOrNull(r.refunded_at),
+            lastEventAt: asDateOrNull(r.last_event_at),
+            lastEventId: r.last_event_id ?? null,
+            updatedAt: asDate(r.updated_at)
+          },
+          email: r.email ?? null,
+          companyName: r.company_name ?? null,
+          events: evs.rows.filter((x) => x.tenant_id === r.tenant_id).map((x) => ({ eventId: x.event_id, provider: x.provider, type: x.type, occurredAt: asDate(x.occurred_at), receivedAt: asDate(x.received_at) }))
+        }));
+      },
       async overview(periodKey) {
         const counts = await pool.query(
           `SELECT (SELECT count(*)::int FROM foundation_tenants) AS tenants,
@@ -5376,6 +6935,96 @@ function createPostgresRepos(pool, tenantConstraintsReady = false) {
   };
 }
 
+// src/lib/server/repos/postgresRemoval.ts
+import { randomBytes as randomBytes8 } from "node:crypto";
+var asRemoval = (r) => ({
+  id: r.id,
+  userId: r.user_id,
+  tenantId: r.tenant_id,
+  email: r.email,
+  companyName: r.company_name || "",
+  removedAt: new Date(r.removed_at),
+  removedByUserId: r.removed_by_user_id,
+  removedByEmail: r.removed_by_email
+});
+function createPostgresAccountRemoval(pool) {
+  const transaction = async (fn) => {
+    const db = await pool.connect();
+    try {
+      await db.query("BEGIN");
+      const result = await fn(db);
+      await db.query("COMMIT");
+      return result;
+    } catch (error) {
+      try {
+        await db.query("ROLLBACK");
+      } catch {
+      }
+      throw error;
+    } finally {
+      db.release();
+    }
+  };
+  return {
+    async remove(target, actor, now) {
+      return transaction(async (db) => {
+        const tenant = await db.query("SELECT id FROM foundation_tenants WHERE id=$1 FOR UPDATE", [target.tenantId]);
+        if (!tenant.rows.length) throw new Error("account_not_found");
+        const paid = await db.query(
+          `SELECT 1 FROM foundation_entitlements WHERE tenant_id=$1
+             AND ((provider_name IS NOT NULL AND provider_name NOT IN ('mock','operator_comp'))
+                  OR (provider_name IS NULL AND provider_subscription_ref IS NOT NULL))
+           UNION ALL SELECT 1 FROM foundation_billing_events WHERE tenant_id=$1 AND provider NOT IN ('mock','operator_comp')`,
+          [target.tenantId]
+        );
+        if (paid.rows.length) throw new Error("billing_resolution_required");
+        const removal = {
+          id: randomBytes8(16).toString("hex"),
+          userId: target.userId,
+          tenantId: target.tenantId,
+          email: target.email,
+          companyName: target.companyName,
+          removedAt: now,
+          removedByUserId: actor.userId,
+          removedByEmail: actor.email
+        };
+        await db.query(
+          `INSERT INTO foundation_account_removals
+             (id,user_id,tenant_id,email,company_name,removed_at,removed_by_user_id,removed_by_email)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [removal.id, removal.userId, removal.tenantId, removal.email, removal.companyName, removal.removedAt, removal.removedByUserId, removal.removedByEmail]
+        );
+        const owned = [
+          "DELETE FROM foundation_sessions WHERE tenant_id=$1",
+          "DELETE FROM foundation_mfa WHERE tenant_id=$1",
+          "DELETE FROM foundation_mfa_email_codes WHERE tenant_id=$1",
+          "DELETE FROM foundation_profiles WHERE tenant_id=$1",
+          "DELETE FROM foundation_usage_counters WHERE tenant_id=$1",
+          "DELETE FROM foundation_billing_events WHERE tenant_id=$1",
+          "DELETE FROM foundation_applications WHERE tenant_id=$1",
+          "DELETE FROM foundation_beta_invites WHERE tenant_id=$1",
+          // Only mock or operator_comp rows can reach here: a paid subscription
+          // is refused above. Leaving the row behind would point a dead tenant
+          // at a live entitlement.
+          "DELETE FROM foundation_entitlements WHERE tenant_id=$1",
+          "DELETE FROM foundation_users WHERE tenant_id=$1"
+        ];
+        for (const sql of owned) await db.query(sql, [target.tenantId]);
+        await db.query("DELETE FROM foundation_tenants WHERE id=$1", [target.tenantId]);
+        return removal;
+      });
+    },
+    async list(limit) {
+      const bounded = Math.max(1, Math.min(100, Math.floor(limit)));
+      const rows = (await pool.query(
+        "SELECT id,user_id,tenant_id,email,company_name,removed_at,removed_by_user_id,removed_by_email FROM foundation_account_removals ORDER BY removed_at DESC, id DESC LIMIT $1",
+        [bounded]
+      )).rows;
+      return rows.map(asRemoval);
+    }
+  };
+}
+
 // src/lib/server/repos/index.ts
 async function createStoreRepos(config) {
   if (config.store === "postgres") {
@@ -5385,7 +7034,8 @@ async function createStoreRepos(config) {
         const counts = await migrateProfilePins(pool, config.profileFieldKey);
         console.log("[Profile PIN migration]", counts);
       }
-      return createPostgresRepos(pool, config.accountDeletionEnabled);
+      const repos = createPostgresRepos(pool, config.accountDeletionEnabled);
+      return { ...repos, accountRemoval: createPostgresAccountRemoval(pool) };
     } catch (error) {
       try {
         await pool.end();
@@ -5449,19 +7099,141 @@ async function activateApprovedBetaAccounts(repos, config, now = /* @__PURE__ */
   return confirmed;
 }
 
+// src/lib/server/parseJobs.ts
+import crypto2 from "node:crypto";
+var OCR_JOB_BUDGET_MS = Number(process.env.OCR_JOB_BUDGET_MS) > 0 ? Number(process.env.OCR_JOB_BUDGET_MS) : 15e4;
+var TTL_MS = 10 * 6e4;
+var MAX_RUNNING = 3;
+var BUSY_WAIT_MS = 12e4;
+function registerParseJobRoutes(app2, deps = {}) {
+  const read = deps.read || readDocumentText;
+  const jobs = /* @__PURE__ */ new Map();
+  const sweep = () => {
+    const now = Date.now();
+    for (const [id, j] of jobs) if (now - j.createdAt > TTL_MS) jobs.delete(id);
+  };
+  const WHY = {
+    unsupported: "This file type is not read here. Use a PDF or a Word .docx file.",
+    own_skeleton: "This is the draft Bid Skeleton that TenderAgent produced, not a tender. Upload the tender document itself (the PDF or Word file from the municipality or department).",
+    old_doc: "This is an old-format Word .doc that cannot be read here. Open it in Word and use Save As .docx (or PDF), then upload that.",
+    no_text: "No readable text was found, even after trying OCR.",
+    ocr_busy: "Other scanned documents are being read right now. Try again in a minute.",
+    ocr_unavailable: "This is a scanned PDF and OCR is not available on this server.",
+    bad_file: "The file could not be read."
+  };
+  async function run(job, buffer) {
+    try {
+      const started = Date.now();
+      for (; ; ) {
+        const doc = await read(buffer, { ocr: { budgetMs: OCR_JOB_BUDGET_MS, onProgress: (pagesRead, totalPages) => {
+          job.progress = { pagesRead, totalPages, phase: "reading" };
+        } } });
+        if (!doc.ok && doc.failure === "ocr_busy" && Date.now() - started < BUSY_WAIT_MS) {
+          job.progress = { ...job.progress, phase: "waiting" };
+          await new Promise((r) => setTimeout(r, 3e3));
+          continue;
+        }
+        if (doc.ok) {
+          job.result = { ...doc.parsed || { success: true, text: doc.text, pageCount: doc.pageCount || 1 }, kind: doc.kind, ...doc.ocr ? { ocr: doc.ocr } : {} };
+          job.status = "done";
+        } else {
+          job.error = WHY[doc.failure || "bad_file"];
+          job.status = "failed";
+        }
+        return;
+      }
+    } catch {
+      job.error = WHY.bad_file;
+      job.status = "failed";
+    }
+  }
+  app2.post("/api/parse-jobs", async (req, res) => {
+    if (!req.auth) {
+      res.status(401).json({ success: false, error: "authentication_required" });
+      return;
+    }
+    const { base64Data } = req.body || {};
+    if (typeof base64Data !== "string" || !base64Data) {
+      res.status(400).json({ success: false, error: "No file provided." });
+      return;
+    }
+    if (base64Data.length > 4e7) {
+      res.status(413).json({ success: false, error: "document too large (max ~30MB PDF)" });
+      return;
+    }
+    sweep();
+    const running = [...jobs.values()].filter((j) => j.status === "running");
+    if (running.some((j) => j.userId === req.auth.userId)) {
+      res.status(429).json({ success: false, error: "You already have a document being read. Wait for it to finish." });
+      return;
+    }
+    if (running.length >= MAX_RUNNING) {
+      res.status(429).json({ success: false, error: "server_busy" });
+      return;
+    }
+    const job = { id: crypto2.randomBytes(16).toString("hex"), userId: req.auth.userId, createdAt: Date.now(), status: "running", progress: { pagesRead: 0, totalPages: null, phase: "reading" } };
+    jobs.set(job.id, job);
+    const buffer = Buffer.from(base64Data, "base64");
+    setImmediate(() => {
+      void run(job, buffer);
+    });
+    res.status(202).json({ success: true, jobId: job.id });
+  });
+  app2.get("/api/parse-jobs/:id", (req, res) => {
+    if (!req.auth) {
+      res.status(401).json({ success: false, error: "authentication_required" });
+      return;
+    }
+    sweep();
+    const job = jobs.get(String(req.params.id));
+    if (!job || job.userId !== req.auth.userId) {
+      res.status(404).json({ success: false, error: "job_not_found" });
+      return;
+    }
+    res.setHeader("Cache-Control", "no-store");
+    if (job.status === "running") {
+      res.json({ success: true, status: "running", progress: job.progress });
+      return;
+    }
+    jobs.delete(job.id);
+    if (job.status === "done") {
+      res.json({ success: true, status: "done", result: job.result });
+      return;
+    }
+    res.json({ success: true, status: "failed", error: job.error });
+  });
+  return { jobs };
+}
+
 // server.ts
 dotenv.config();
 var foundationConfig = loadConfig();
 assertSafeConfig(foundationConfig);
+var resendKey = process.env.RESEND_API_KEY;
+var emailProvider = process.env.EMAIL_PROVIDER || (resendKey ? "resend" : void 0);
+var emailFrom = process.env.EMAIL_FROM || (resendKey ? "TenderAgent <no-reply@jertinetech.co.za>" : void 0);
+var emailSender = new LogEmailSender();
+try {
+  emailSender = createEmailSender({ provider: emailProvider, apiKey: resendKey, from: emailFrom });
+} catch (err) {
+  console.error(`[email] ${err.message} Using the log sender (nothing is sent).`);
+}
 var foundation = createFoundation({
   config: foundationConfig,
   repos: await createStoreRepos(foundationConfig),
-  eraseEphemeral: (tenantId) => eraseTenantEphemeral(tenantId, {
-    tenders: inMemoryTenderStore,
-    datasets: inMemoryDatasets,
-    jobs: inMemoryJobs,
-    timers: simulatedJobTimers
-  })
+  emailSender,
+  eraseEphemeral: (tenantId) => {
+    eraseTenantEphemeral(tenantId, {
+      tenders: inMemoryTenderStore,
+      datasets: inMemoryDatasets,
+      jobs: inMemoryJobs,
+      timers: simulatedJobTimers
+    });
+    void forgetTenantReadings(inMemoryTenderStore, tenderArchive, tenantId).then(async (n) => {
+      if (n) console.log(`[tender-feed] removed ${n} stored requirement reading(s) for an erased account`);
+      await saveFeedSnapshot(feedSnapshot, feedStatus, inMemoryTenderStore);
+    }).catch((err) => console.error(`[tender-feed] could not remove an erased account's readings: ${String(err?.message || err)}`));
+  }
 });
 var directBetaActive = await activateApprovedBetaAccounts(foundation.repos, foundation.config);
 if (foundation.config.betaCampaign?.directAccounts?.length) console.log(`[beta] ${directBetaActive} approved account(s) confirmed active.`);
@@ -5731,6 +7503,8 @@ app.post("/api/parse-document", heavyOpLimiter, async (req, res) => {
       } else {
         const why = {
           unsupported: `This file type is not read here (${doc.detail || "unknown"}). Use a PDF or a Word .docx file.`,
+          own_skeleton: "This is the draft Bid Skeleton that TenderAgent produced, not a tender. Upload the tender document itself (the PDF or Word file from the municipality or department).",
+          old_doc: "This is an old-format Word .doc that cannot be read here. Open it in Word and use Save As .docx (or PDF), then upload that.",
           no_text: "No readable text was found, even after trying OCR.",
           ocr_busy: "Another scanned document is being read. Try again in a minute.",
           ocr_unavailable: "This is a scanned PDF and OCR is not available on this server.",
@@ -5765,20 +7539,47 @@ app.post("/api/parse-document", heavyOpLimiter, async (req, res) => {
     res.status(500).json({ success: false, error: err.message || "Failed to parse document" });
   }
 });
+registerParseJobRoutes(app);
 var feedStatus = createFeedStatus();
-var refreshFeed = () => refreshOcdsFeed(inMemoryTenderStore, feedStatus, { days: 60 });
-registerTenderFeedRoutes(app, { foundation, store: inMemoryTenderStore, status: feedStatus, refresh: refreshFeed });
-var morningSender = new LogEmailSender();
-try {
-  morningSender = createEmailSender({ provider: process.env.EMAIL_PROVIDER, apiKey: process.env.RESEND_API_KEY, from: process.env.EMAIL_FROM });
-} catch (err) {
-  console.error(`[morning-email] ${err.message} Using the log sender (nothing is sent).`);
+var feedSnapshot = foundation.repos.feedSnapshot;
+var tenderArchive = foundation.repos.tenderArchive;
+var feedRestored = await restoreFeedSnapshot(feedSnapshot, inMemoryTenderStore, feedStatus);
+if (feedRestored) {
+  console.log(`[tender-feed] restored ${feedStatus.openCount} tenders from the last good sync at ${feedStatus.lastSyncedAt}`);
 }
+if (tenderArchive) {
+  try {
+    const stored = await tenderArchive.readAll();
+    let added = 0;
+    for (const record of stored) {
+      const key = OCDS_KEY_PREFIX + record.referenceNumber;
+      if (inMemoryTenderStore.has(key)) continue;
+      inMemoryTenderStore.set(key, record);
+      added += 1;
+    }
+    if (added) console.log(`[tender-feed] loaded ${added} tenders from the database`);
+  } catch (err) {
+    console.error(`[tender-feed] could not read the stored tender list: ${String(err?.message || err)}`);
+  }
+}
+var refreshFeed = async () => {
+  await refreshOcdsFeed(inMemoryTenderStore, feedStatus, { days: 60 });
+  if (!feedStatus.lastError && feedStatus.lastSyncedAt) {
+    const fresh = Array.from(inMemoryTenderStore.entries()).filter(([key]) => key.startsWith(OCDS_KEY_PREFIX)).map(([, record]) => record);
+    await archiveTenders(tenderArchive, fresh);
+  }
+  await saveFeedSnapshot(feedSnapshot, feedStatus, inMemoryTenderStore);
+};
+registerTenderFeedRoutes(app, { foundation, store: inMemoryTenderStore, status: feedStatus, refresh: refreshFeed, archive: tenderArchive });
+var morningSender = emailSender;
 var morningDeps = {
   foundation,
   store: inMemoryTenderStore,
   status: feedStatus,
   sender: morningSender,
+  // The stored list is what the email sends from when the live feed is stale,
+  // so a Treasury outage no longer means silence for every client.
+  archive: tenderArchive,
   appUrl: (foundation.config.publicOrigin || "").replace(/\/$/, ""),
   deliveryEnabled: !(morningSender instanceof LogEmailSender) && process.env.MORNING_EMAIL_ENABLED === "true" && !!foundation.config.publicOrigin,
   allowlist: (process.env.MORNING_EMAIL_ALLOWLIST || "").split(",").map((a) => a.trim()).filter(Boolean)
@@ -5901,13 +7702,18 @@ app.post("/api/analyze", heavyOpLimiter, async (req, res) => {
       await foundation.releaseConsumption(req, "analysis");
       throw pipelineErr;
     }
+    let tenderUpdated = false;
+    if (req.auth) {
+      tenderUpdated = await recordTenderRequirements(inMemoryTenderStore, tenderArchive, ref, req.auth.tenantId, result.record, /* @__PURE__ */ new Date());
+    }
     res.json({
       success: true,
       tender: result.record,
       traceLogs: result.traceLogs,
       spans: result.spans,
       skeleton: result.skeleton,
-      usedModel: result.usedModel
+      usedModel: result.usedModel,
+      tenderUpdated
     });
   } catch (error) {
     console.error("[API /api/analyze Error]:", error);

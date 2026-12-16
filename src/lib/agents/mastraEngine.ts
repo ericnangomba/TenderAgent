@@ -539,6 +539,11 @@ export async function executeRfpPipeline({
     throw error;
   }
 
+  // Preserve every grade the text shows. An AI summary can shorten a compound
+  // expression to a single grade, which is not enough to clear any bidder.
+  const sourceCidb = detectCidbGrade(sanitizedText);
+  if (sourceCidb) extractedData.cidbGrading = sourceCidb;
+
   // Statutory Compliance Check Step
   const complianceSpan = createSpan('South African Regulatory Checklist Evaluation', 'compliance.evaluate', 'Validating CSD, SARS, B-BBEE, CIDB, COIDA');
   addTrace(`[Compliance Engine] Returnables found in the tender text: CSD (${extractedData.checklist?.csd ? 'listed' : 'not found in text'}), SARS PIN (${extractedData.checklist?.sars ? 'listed' : 'not found in text'}), B-BBEE (${extractedData.checklist?.bbbee ? 'listed' : 'not found in text'}), CIDB (${extractedData.cidbGrading || 'not found in text'}). Confirm against the tender's own returnables list.`);

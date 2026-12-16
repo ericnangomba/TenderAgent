@@ -6,7 +6,7 @@ import type { ShortlistItem } from '../src/lib/server/morningShortlist';
 
 const item = (n: number, o: Partial<ShortlistItem> = {}): ShortlistItem => ({
   title: `Tender ${n}`, referenceNumber: `REF${n}`, issuingDepartment: 'Dept', province: 'Western Cape', category: 'Goods',
-  closingDate: '2026-12-20T10:00:00Z', daysToClose: n, estimatedBudget: '', verdict: 'ready', score: 1, metCount: 3, gapCount: 0, gaps: [], met: [], ...o
+  closingDate: '2026-12-20T10:00:00Z', daysToClose: n, estimatedBudget: '', verdict: 'ready', score: 1, metCount: 3, gapCount: 0, gaps: [], met: [], review: [], manualReview: false, ...o
 });
 const U = 'https://app.example/unsub?t=abc';
 
