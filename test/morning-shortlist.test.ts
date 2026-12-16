@@ -70,6 +70,8 @@ test('cidb matching: same class only, and a higher grade clears a lower requirem
   assert.equal(cidbQualifies('7CE (or 6CE PE)', '6CEPE'), true);
   assert.equal(cidbQualifies('7CE (or 6CE PE)', '6CE PE'), true);
   assert.equal(cidbQualifies('7CE', '6CE PE'), false, 'a 7CE tender did not offer the PE route');
+  assert.equal(cidbQualifies('7CE (or 6CE PE)', '5CE PE'), false, 'the advertised lower grade is already the PE allowance');
+  assert.equal(cidbQualifies('refer to annex', '9CE'), false, 'an unreadable requirement is not an automatic pass');
 
   // Nothing to check, or nothing held.
   assert.equal(cidbQualifies(undefined, '6CE'), true, 'no requirement never blocks');
@@ -87,6 +89,33 @@ test('the shortlist never clears a requirement in the wrong class, and takes a h
   const [higherGrade] = buildMorningShortlist([needs7CE], { ...FULL_PROFILE, cidbGrading: '8CE' }, NOW);
   assert.equal(higherGrade.verdict, 'ready', 'an 8CE must clear a 7CE tender');
   assert.ok(higherGrade.met.some(m => m.includes('8CE') && m.includes('7CE')));
+});
+
+test('unverified conditions never get a green profile match', () => {
+  const checks = [
+    [{ compulsoryBriefing: true }, 'Compulsory briefing'],
+    [{ subcontracting30Percent: true }, 'Subcontracting'],
+    [{ additionalDocuments: ['  Signed pricing schedule ', 'Signed pricing schedule', ''] }, 'confirm 1 identified item'],
+  ] as const;
+  for (const [extractedComplianceChecklist, evidence] of checks) {
+    const [item] = buildMorningShortlist([tender({ extractedComplianceChecklist })], FULL_PROFILE, NOW);
+    assert.equal(item.manualReview, true);
+    assert.equal(item.verdict, 'gaps');
+    assert.equal(item.gaps.filter(v => v.includes(evidence)).length, 1);
+  }
+});
+
+test('PE grade is only a conditional match and an unreadable grade needs review', () => {
+  const needsPe = tender({ cidbGradingRequired: '7CE or 6CE PE' });
+  const unreadable = tender({ cidbGradingRequired: 'See attached tender data' });
+  const [conditional] = buildMorningShortlist([needsPe], { ...FULL_PROFILE, cidbGrading: '6CE PE' }, NOW);
+  assert.equal(conditional.manualReview, true);
+  assert.match(conditional.gaps[0], /confirm the buyer’s conditions/i);
+  const [standard] = buildMorningShortlist([needsPe], { ...FULL_PROFILE, cidbGrading: '7CE' }, NOW);
+  assert.equal(standard.verdict, 'ready');
+  const [unknown] = buildMorningShortlist([unreadable], FULL_PROFILE, NOW);
+  assert.equal(unknown.manualReview, true);
+  assert.match(unknown.gaps[0], /grading could not be read/i);
 });
 
 test('full profile ranks ready with evidence for every met requirement', () => {

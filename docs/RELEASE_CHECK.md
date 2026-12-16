@@ -1,6 +1,6 @@
 # Release check before a one-SMME pilot
 
-Five checks a person can follow, and the state of each as of 16 December 2026.
+Six checks a person can follow, and the state of each as of 16 December 2026.
 The synthetic half runs in the test suite; the live half needs the redeploy that
 carries the corrected build, and is not run by the agent.
 
@@ -12,10 +12,10 @@ the list.
 
 | # | Check | What passing looks like |
 |---|---|---|
-| 1 | Known match | A profile that meets every requirement the analysis read reads **Looks ready**, with the evidence for each requirement stated. |
+| 1 | Known match | A profile that meets every requirement the analysis read reads **Profile matches checks**, with the evidence for each requirement stated. |
 | 2 | CIDB mismatch | A 5GB profile against a 7CE tender is never ready, and the reason names the class of works. An 8CE profile against 7CE is a match. |
 | 3 | Recently closed | A tender is off the shortlist from its closing instant, not at the end of that day. A tender closing a minute later is still listed. |
-| 4 | Shortlist and morning email agree | For one account, the same tender carries the same verdict in the list and in the 06:00 email, read from the same feed snapshot. |
+| 4 | Shortlist and morning email agree | For one account, the same tender carries the same verdict in the list and in the 06:00 email, read from the same feed snapshot. Mandatory briefing, subcontracting, or other unverified returnables show **Manual review**, not a green match. |
 | 5 | Separate accounts | One account's analysis changes that account's list and email only. The other account still reads "Requirements not read yet", and its email carries no trace of the first account. |
 | 6 | Notices are not leads | A cancellation, regret letter, award notice or bidder list never appears in the shortlist or the 06:00 email and is never counted as open, while a genuine tender and an ordinary addendum stay eligible. The notice itself stays visible in Discovery, labelled. |
 
@@ -31,12 +31,12 @@ count, the shortlist and the email while staying visible in Discovery.
 
 ## The synthetic half (automated, passes today)
 
-`test/release-check.test.ts` runs all five against the fixed implementation, with
+`test/release-check.test.ts` covers the six checks against the fixed implementation, with
 synthetic tenders and synthetic accounts inside the test app. No live feed, no
 real account, and mail goes to the test outbox only.
 
 ```
-npm test -- test/release-check.test.ts
+node --import tsx --test test/release-check.test.ts test/morning-shortlist.test.ts test/notice-types.test.ts
 ```
 
 Both sides of check 4 read the same store with no sync between them, and the

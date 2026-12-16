@@ -23,7 +23,7 @@ The platform ingests unstructured tender documents, extracts hyper-local statuto
 *   **COIDA Tracking:** Extracts required Compensation Commissioner letters of good standing along with expiration timelines.
 
 ### 📊 2. Preference Points System (80/20 vs 90/10) Calculator
-Features a programmatic scoring engine running the strict math models dictated by the **Preferential Procurement Policy Framework Act (PPPFA)**. Contractors can compare competitor quotes head-to-head and project precise win probabilities instantly.
+Compare preference-point scenarios using the applicable 80/20 or 90/10 inputs from the official tender. The estimate is not a probability of winning and does not replace the buyer’s evaluation criteria.
 
 ### 📝 3. Bid-Response Skeleton Generator
 Generates institutional-grade, 4-section procurement response document structures ready for export into editable `.doc / .docx` formats:

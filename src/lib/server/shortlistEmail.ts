@@ -57,7 +57,7 @@ function sast(iso: string | null): string {
 const left = (n: number) => (n <= 0 ? 'closes today' : n === 1 ? '1 day left' : `${n} days left`);
 
 const VERDICT: Record<ShortlistItem['verdict'], { label: string; color: string }> = {
-  ready: { label: 'Looks ready', color: '#0f7a4d' },
+  ready: { label: 'Profile matches checks', color: '#0f7a4d' },
   close: { label: 'Close, a few gaps', color: '#a15c00' },
   gaps: { label: 'Has gaps', color: '#b3261e' },
   unchecked: { label: 'Requirements not read yet', color: '#5f6b66' }
@@ -92,7 +92,7 @@ export function buildDigestEmail(input: DigestInput): OutboundEmail | null {
     const ref = realReference(i.referenceNumber);
     const meta = [i.issuingDepartment || 'Issuer not stated', ref ? `Ref ${ref}` : null].filter(Boolean) as string[];
     const gaps = i.verdict === 'unchecked' ? [] : i.gaps.slice(0, 2);
-    return { title: tidyTitle(i.title), meta, closes: `Closes ${sast(i.closingDate)} (${left(i.daysToClose)})`, v: VERDICT[i.verdict], gaps };
+    return { title: tidyTitle(i.title), meta, closes: `Closes ${sast(i.closingDate)} (${left(i.daysToClose)})`, v: i.manualReview ? { label: 'Manual review', color: VERDICT.close.color } : VERDICT[i.verdict], gaps };
   });
 
   const text: string[] = [head, updatedText, ''];

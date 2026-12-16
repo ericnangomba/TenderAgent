@@ -5,7 +5,7 @@
  * inside the test app: nothing here touches the live feed, a real customer
  * account, or sends mail anywhere but the test outbox.
  *
- *   1. a known match reads "Looks ready"
+ *   1. a known match reads "Profile matches checks"
  *   2. a CIDB class mismatch never passes, and a higher grade does
  *   3. a recently closed tender is off the shortlist at the closing instant
  *   4. the shortlist and the morning email say the same thing for one account
@@ -72,20 +72,20 @@ function digestLabels(text: string): Map<string, string> {
     const head = /^\d+\.\s+(.*)$/.exec(line);
     if (head) { current = head[1].trim(); continue; }
     if (!current) continue;
-    const verdict = /^\s{3}(Looks ready|Close, a few gaps|Has gaps|Requirements not read yet)/.exec(line);
+    const verdict = /^\s{3}(Profile matches checks|Manual review|Close, a few gaps|Has gaps|Requirements not read yet)/.exec(line);
     if (verdict) { labels.set(current, verdict[1]); current = null; }
   }
   return labels;
 }
 
 const SHORTLIST_LABEL: Record<string, string> = {
-  ready: 'Looks ready',
+  ready: 'Profile matches checks',
   close: 'Close, a few gaps',
   gaps: 'Has gaps',
   unchecked: 'Requirements not read yet',
 };
 
-test('check 1: a known match reads Looks ready', async () => {
+test('check 1: a known match reads Profile matches checks', async () => {
   const t = await startTestApp({ profileFieldKey: KEY } as any);
   try {
     const a = await signup(t.baseUrl, 'rc-match@test.example');
@@ -177,10 +177,19 @@ test('check 4: the shortlist and the morning email agree for the same account', 
     t.tenderStore.clear();
     const read = tender('RC/PARITY/READ', { cidbGradingRequired: '7CE' });
     const unread = tender('RC/PARITY/UNREAD');
+    const manual = tender('RC/PARITY/MANUAL');
+    t.tenderStore.set('RC/PARITY/MANUAL', manual);
     t.tenderStore.set('RC/PARITY/READ', read);
     t.tenderStore.set('RC/PARITY/UNREAD', unread);
     await recordTenderRequirements(t.tenderStore, t.foundation.repos.tenderArchive, 'RC/PARITY/READ', a.tenantId, {
       extractedComplianceChecklist: { csdRequired: true, sarsPinRequired: true, bbbeeRequired: true, coidaRequired: false, additionalDocuments: [] },
+    }, new Date());
+
+    await recordTenderRequirements(t.tenderStore, t.foundation.repos.tenderArchive, 'RC/PARITY/MANUAL', a.tenantId, {
+      extractedComplianceChecklist: {
+        csdRequired: true, compulsoryBriefing: true,
+        subcontracting30Percent: true, additionalDocuments: ['Signed pricing schedule']
+      },
     }, new Date());
 
     // Same feed snapshot for both reads: the store is not synced or changed
@@ -205,10 +214,16 @@ test('check 4: the shortlist and the morning email agree for the same account', 
     );
     for (const item of items) {
       const title = item.title.trim();
-      assert.equal(labels.get(title), SHORTLIST_LABEL[item.verdict], `${title} reads the same in the list and the email`);
+      assert.equal(labels.get(title), item.manualReview ? 'Manual review' : SHORTLIST_LABEL[item.verdict], `${title} reads the same in the list and the email`);
     }
-    assert.equal(labels.get(read.title.trim()), 'Looks ready');
+    assert.equal(labels.get(read.title.trim()), 'Profile matches checks');
     assert.equal(labels.get(unread.title.trim()), 'Requirements not read yet');
+    assert.equal(labels.get(manual.title.trim()), 'Manual review');
+    const manualItem = items.find((item: any) => item.referenceNumber === manual.referenceNumber);
+    assert.equal(manualItem.verdict, 'gaps');
+    assert.ok(manualItem.gaps.some((gap: string) => gap.includes('confirm 1 identified item')));
+    assert.match(t.mailSender.outbox[0].text, /Manual review: Compulsory briefing/);
+    assert.doesNotMatch(t.mailSender.outbox[0].text, /Signed pricing schedule/);
   } finally {
     await stopTestApp(t);
   }
@@ -237,10 +252,10 @@ test('check 5: two accounts keep their own results', async () => {
     const toA = t.mailSender.outbox.find(m => m.to === 'rc-acct-a@test.example')!;
     const toB = t.mailSender.outbox.find(m => m.to === 'rc-acct-b@test.example')!;
     assert.ok(toA && toB);
-    assert.match(toA.text, /Looks ready/);
+    assert.match(toA.text, /Profile matches checks/);
     assert.doesNotMatch(toA.text, /Requirements not read yet/);
     assert.match(toB.text, /Requirements not read yet/, "B's email says the tender has not been read");
-    assert.doesNotMatch(toB.text, /Looks ready/);
+    assert.doesNotMatch(toB.text, /Profile matches checks/);
     assert.equal(toB.text.includes(a.tenantId), false, "B's mail never carries A's account id");
   } finally {
     await stopTestApp(t);

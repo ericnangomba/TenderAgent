@@ -13,6 +13,7 @@ interface ShortlistItem {
   daysToClose: number;
   estimatedBudget: string;
   verdict: 'ready' | 'close' | 'unchecked' | 'gaps';
+  manualReview?: boolean;
   score: number;
   metCount: number;
   gapCount: number;
@@ -27,7 +28,7 @@ interface MorningShortlistProps {
 }
 
 const VERDICT_STYLE: Record<ShortlistItem['verdict'], { label: string; classes: string; Icon: any }> = {
-  ready: { label: 'Ready', classes: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800', Icon: CheckCircle2 },
+  ready: { label: 'Profile matches checks', classes: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/50 dark:text-emerald-300 dark:border-emerald-800', Icon: CheckCircle2 },
   close: { label: 'Close', classes: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-800', Icon: AlertTriangle },
   unchecked: { label: 'Not checked', classes: 'bg-slate-100 text-slate-700 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700', Icon: AlertTriangle },
   gaps: { label: 'Gaps', classes: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/50 dark:text-rose-300 dark:border-rose-800', Icon: XCircle }
@@ -93,12 +94,14 @@ export const MorningShortlist: React.FC<MorningShortlistProps> = ({ signedIn, on
         </span>
       </div>
       <p className={`text-xs mb-4 ${isDarkMode ? 'text-slate-400' : 'text-slate-600'}`}>
-        Fresh from the latest tender sync: what your company can bid on today, and what each tender still needs.
+        A first pass against your saved profile. Confirm eligibility, dates and required documents in the official tender pack.
       </p>
 
       <div className="space-y-3">
         {top.map(item => {
-          const { label, classes, Icon } = VERDICT_STYLE[item.verdict];
+          const { label, classes, Icon } = item.manualReview
+            ? { ...VERDICT_STYLE.close, label: 'Manual review' }
+            : VERDICT_STYLE[item.verdict];
           return (
             <div key={item.referenceNumber || item.title} className={`border rounded-lg p-3 ${isDarkMode ? 'border-slate-800 bg-slate-950/40' : 'border-slate-200 bg-slate-50/60'}`}>
               <div className="flex items-start justify-between gap-2 flex-wrap">

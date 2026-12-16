@@ -138,10 +138,10 @@ test("the morning digest ranks each recipient with their own reading only", asyn
     const toB = t.mailSender.outbox.find(m => m.to === 'digest-b@test.example')!;
     assert.ok(toA && toB, 'both accounts were sent a digest');
     assert.match(toA.text, /Tender SCOPE\/1/);
-    assert.match(toA.text, /Looks ready/, "A's own reading is used for A's digest");
+    assert.match(toA.text, /Profile matches checks/, "A's own reading is used for A's digest");
     assert.doesNotMatch(toA.text, /Requirements not read yet/);
     assert.match(toB.text, /Requirements not read yet/, "B's digest still says the tender has not been read");
-    assert.doesNotMatch(toB.text, /Looks ready/);
+    assert.doesNotMatch(toB.text, /Profile matches checks/);
   } finally {
     await stopTestApp(t);
   }

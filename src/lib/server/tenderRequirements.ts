@@ -49,10 +49,11 @@ const REQUIRED_FLAGS = [
 export function requirementsFromRecord(record: any, readAt: Date): StoredRequirements | null {
   const checklist = record?.extractedComplianceChecklist;
   if (!checklist || typeof checklist !== 'object' || Array.isArray(checklist)) return null;
-  const asked = REQUIRED_FLAGS.some((flag) => checklist[flag] === true)
-    || (Array.isArray(checklist.additionalDocuments) && checklist.additionalDocuments.length > 0);
-  if (!asked) return null;
   const cidb = typeof record?.cidbGradingRequired === 'string' ? record.cidbGradingRequired.trim() : '';
+  const asked = Boolean(cidb) || REQUIRED_FLAGS.some((flag) => checklist[flag] === true)
+    || (Array.isArray(checklist.additionalDocuments)
+      && checklist.additionalDocuments.some((item: unknown) => typeof item === 'string' && item.trim().length > 0));
+  if (!asked) return null;
   return {
     extractedComplianceChecklist: checklist,
     ...(cidb ? { cidbGradingRequired: cidb } : {}),

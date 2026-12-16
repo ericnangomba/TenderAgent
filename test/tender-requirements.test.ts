@@ -64,6 +64,8 @@ const rankedFor = (record: any, tenantId: string | undefined) =>
 test('only a reading that found something is worth storing', () => {
   assert.equal(requirementsFromRecord({ extractedComplianceChecklist: {} }, NOW), null, 'an empty checklist is not a reading');
   assert.equal(requirementsFromRecord({}, NOW), null);
+  assert.equal(requirementsFromRecord({ extractedComplianceChecklist: { additionalDocuments: ['', '   '] } }, NOW), null);
+  assert.equal(requirementsFromRecord({ cidbGradingRequired: ' 7CE ', extractedComplianceChecklist: {} }, NOW)?.cidbGradingRequired, '7CE');
   const kept = requirementsFromRecord(ANALYSED, NOW)!;
   assert.equal(kept.requirementsReadAt, NOW.toISOString());
   assert.equal(kept.extractedComplianceChecklist.csdRequired, true);
