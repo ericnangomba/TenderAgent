@@ -339,6 +339,8 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
                 <ExternalLink className="w-3 h-3" />
               </a>
 
+              {/* A notice has nothing to bid on, so it never offers an analysis. */}
+              {!lead.noticeType && (
               <button
                 onClick={() => {
                   onSelectTenderForAnalysis({
@@ -358,6 +360,7 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
                 <span>Analyze with Agent</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
+              )}
             </div>
           </div>
         ))}
