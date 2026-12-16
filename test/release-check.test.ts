@@ -18,6 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startTestApp, stopTestApp, signup, type TestApp } from './helpers';
 import { buildMorningShortlist, cidbQualifies } from '../src/lib/server/morningShortlist';
+import { noticeTypeOf } from '../src/lib/server/ocdsSync';
 import { recordTenderRequirements } from '../src/lib/server/tenderRequirements';
 import { runMorningDigest } from '../src/lib/server/morningEmail';
 
@@ -241,6 +242,54 @@ test('check 5: two accounts keep their own results', async () => {
     assert.match(toB.text, /Requirements not read yet/, "B's email says the tender has not been read");
     assert.doesNotMatch(toB.text, /Looks ready/);
     assert.equal(toB.text.includes(a.tenantId), false, "B's mail never carries A's account id");
+  } finally {
+    await stopTestApp(t);
+  }
+});
+
+test('check 6: a cancellation notice is never a lead, and a genuine tender still is', async () => {
+  const t = await startTestApp({ profileFieldKey: KEY } as any);
+  try {
+    const a = await signup(t.baseUrl, 'rc-notice@test.example');
+    await api(t, '/api/profile', a.cookie, 'POST', PROFILE_FULL);
+    await api(t, '/api/morning-email', a.cookie, 'POST', { optedIn: true });
+
+    // The exact Eskom notice that reached a real digest on 16 Dec.
+    const eskom = 'Cancellation of Supply and delivery of Capex Modular Building and facilities at various Power Stations';
+    assert.equal(noticeTypeOf(eskom), 'cancellation');
+    assert.equal(noticeTypeOf('Supply and Delivery of PPE.'), null, 'a genuine tender stays eligible');
+    assert.equal(noticeTypeOf('Addendum 2: extension of closing date'), null, 'an ordinary addendum is not a cancellation');
+
+    t.tenderStore.clear();
+    t.tenderStore.set('E0526BMSERIC', tender('E0526BMSERIC', {
+      title: eskom,
+      issuingDepartment: 'ESKOM',
+      closingDate: new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString(),
+      noticeType: 'cancellation',
+    }));
+    t.tenderStore.set('GENUINE/PPE', tender('GENUINE/PPE', {
+      title: 'Supply and Delivery of PPE.',
+      closingDate: new Date(Date.now() + 26 * 60 * 60 * 1000).toISOString(),
+    }));
+
+    // Discovery: visible, marked, not counted open.
+    const scrape: any = await (await fetch(`${t.baseUrl}/api/scrape`)).json();
+    const noticeLead = scrape.leads.find((l: any) => l.referenceNumber === 'E0526BMSERIC');
+    assert.ok(noticeLead, 'the notice stays visible for reference');
+    assert.equal(noticeLead.opportunity, false);
+    assert.equal(scrape.openCount, 1, 'only the genuine tender counts as open');
+
+    // Shortlist: gone.
+    const items = await shortlist(t, a.cookie);
+    assert.deepEqual(items.map((i: any) => i.referenceNumber), ['GENUINE/PPE']);
+
+    // Digest: gone, and the count says one.
+    t.mailSender.outbox.length = 0;
+    await runMorningDigest({ ...t.morningDeps, allowlist: ['rc-notice@test.example'] });
+    const mail = t.mailSender.outbox[0];
+    assert.ok(mail, 'a digest still goes out for the genuine tender');
+    assert.equal(mail.text.includes('E0526BMSERIC'), false, 'the cancellation is not in the email');
+    assert.match(mail.text, /1 open tender matched/);
   } finally {
     await stopTestApp(t);
   }

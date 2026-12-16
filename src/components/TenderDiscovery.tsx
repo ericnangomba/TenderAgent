@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Search, Globe, ExternalLink, Calendar, MapPin, Building, Tag, CheckCircle2, RefreshCw, ArrowRight, ShieldCheck, Clock, Flame } from 'lucide-react';
-import { IDiscoveredLead, ITender } from '../lib/types/tender';
+import { Search, Globe, ExternalLink, Calendar, MapPin, Building, Tag, CheckCircle2, RefreshCw, ArrowRight, ShieldCheck, Clock, Flame, Info } from 'lucide-react';
+import { IDiscoveredLead, ITender, NOTICE_LABEL } from '../lib/types/tender';
 import { MorningShortlist } from './MorningShortlist';
 
 interface TenderDiscoveryProps {
@@ -27,6 +27,7 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
   const [feedLive, setFeedLive] = useState<boolean>(true);
   const [openCount, setOpenCount] = useState<number>(0);
   const [closedCount, setClosedCount] = useState<number>(0);
+  const [noticeCount, setNoticeCount] = useState<number>(0);
 
   const provinces = ['All Provinces', 'Western Cape', 'National', 'Gauteng', 'KwaZulu-Natal', 'Mpumalanga', 'Eastern Cape', 'Free State', 'Limpopo', 'North West', 'Northern Cape'];
   const categories = ['All Categories', 'ICT & Technology', 'Civil & Construction', 'Security & Facilities', 'Logistics & Fleet', 'Professional Services'];
@@ -50,6 +51,7 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
           setFeedLive(data.live !== false);
           setOpenCount(Number(data.openCount) || 0);
           setClosedCount(Number(data.closedCount) || 0);
+          setNoticeCount(Number(data.noticeCount) || 0);
           return;
         }
       }
@@ -213,6 +215,7 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
         <div>
           Showing <span className={`font-semibold ${isDarkMode ? 'text-slate-200' : 'text-slate-800'}`}>{filteredLeads.length}</span> tender{filteredLeads.length === 1 ? '' : 's'}
           {closedCount > 0 && <span> ({openCount} open, {closedCount} closed)</span>}
+          {noticeCount > 0 && <span> • {noticeCount} notice{noticeCount === 1 ? '' : 's'} shown for reference</span>}
           {sourceNote && <span> • Source: <span className="text-emerald-600 font-medium">{sourceNote}</span></span>}
         </div>
         <div className="flex items-center gap-1.5 text-slate-400">
@@ -253,8 +256,21 @@ export const TenderDiscovery: React.FC<TenderDiscoveryProps> = ({
                 </span>
               </div>
 
+              {/* A notice is reference material: say what it is instead of a countdown. */}
+              {lead.noticeType && (
+                <div className="mb-2">
+                  <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${isDarkMode
+                      ? 'bg-slate-800 text-slate-200 border border-slate-700'
+                      : 'bg-slate-100 text-slate-700 border border-slate-300'
+                    }`}>
+                    <Info className="w-3 h-3" />
+                    <span>{NOTICE_LABEL[lead.noticeType]}: not an opportunity to bid</span>
+                  </span>
+                </div>
+              )}
+
               {/* Urgency Countdown Badge */}
-              {(() => {
+              {!lead.noticeType && (() => {
                 const urgency = getUrgencyTag(lead);
                 if (!urgency) return null;
                 return (

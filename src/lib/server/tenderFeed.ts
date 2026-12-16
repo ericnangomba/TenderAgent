@@ -117,14 +117,21 @@ export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): vo
     if (q) records = records.filter((t: any) => `${t.title} ${t.issuingDepartment} ${t.referenceNumber} ${t.rawTextExcerpt}`.toLowerCase().includes(q));
     // Province is not in the source data. A province filter only keeps records that state one.
     if (province && province !== 'All Provinces') records = records.filter((t: any) => (t.province || '').toLowerCase().includes(province.toLowerCase()));
+    const isOpen = (t: any) => Date.parse(t.closingDate) > now;
+    const isNotice = (t: any) => Boolean(t.noticeType);
+    // Opportunities first: a notice (cancellation, regret, award, bidder list)
+    // is reference material, never a live lead, and never counted as open.
     const open = records
-      .filter((t: any) => Date.parse(t.closingDate) > now)
+      .filter((t: any) => isOpen(t) && !isNotice(t))
+      .sort((a: any, b: any) => Date.parse(a.closingDate) - Date.parse(b.closingDate));
+    const notices = records
+      .filter((t: any) => isOpen(t) && isNotice(t))
       .sort((a: any, b: any) => Date.parse(a.closingDate) - Date.parse(b.closingDate));
     const closed = records
-      .filter((t: any) => Date.parse(t.closingDate) <= now)
+      .filter((t: any) => !isOpen(t))
       .sort((a: any, b: any) => Date.parse(b.closingDate) - Date.parse(a.closingDate))
       .slice(0, CLOSED_HISTORY_LIMIT);
-    const leads = [...open, ...closed].map((t: any) => ({
+    const leads = [...open, ...notices, ...closed].map((t: any) => ({
       id: `ocds-${t.referenceNumber}`,
       title: t.title,
       referenceNumber: t.referenceNumber,
@@ -139,6 +146,10 @@ export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): vo
       source: t.source || status.source,
       csdMandatory: false,
       cidbGrading: t.cidbGradingRequired,
+      // A notice stays in Discovery so the source is never hidden, but it is
+      // labelled and never counted as an opportunity.
+      noticeType: t.noticeType || null,
+      opportunity: !t.noticeType,
       rawSampleText: t.rawTextExcerpt,
       documents: t.documents || [],
       documentCount: Array.isArray(t.documents) ? t.documents.length : 0
@@ -149,6 +160,7 @@ export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): vo
       count: leads.length,
       openCount: open.length,
       closedCount: closed.length,
+      noticeCount: notices.length,
       // When the list is from, and whether the last live attempt worked, so the
       // page can say "stored list from <date>" plainly instead of implying live.
       asOf: status.lastSyncedAt,
@@ -188,7 +200,8 @@ export function registerTenderFeedRoutes(app: Express, deps: TenderFeedDeps): vo
     for (const t of tenders as any[]) docCounts.set(t.referenceNumber, Array.isArray(t.documents) ? t.documents.length : 0);
     const items = buildMorningShortlist(tenders, profile as any, new Date()).map(i => ({ ...i, documentCount: docCounts.get(i.referenceNumber) || 0 }));
     const now = Date.now();
-    const openCount = (tenders as any[]).filter((t: any) => t.closingDate && Date.parse(t.closingDate) > now).length;
+    // Same rule as Discovery and the digest: a notice is not an open tender.
+    const openCount = (tenders as any[]).filter((t: any) => !t.noticeType && t.closingDate && Date.parse(t.closingDate) > now).length;
     res.json({
       success: true,
       count: items.length,

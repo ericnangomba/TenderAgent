@@ -44,6 +44,14 @@ export interface ITender {
   createdAt: string | Date;
 }
 
+/** Plain labels for source records that are notices, not opportunities to bid. */
+export const NOTICE_LABEL: Record<'cancellation' | 'regret' | 'bidder_list' | 'award', string> = {
+  cancellation: 'Cancellation notice',
+  regret: 'Regret letter',
+  bidder_list: 'Bidder list',
+  award: 'Award notice',
+};
+
 export interface IDiscoveredLead {
   id: string;
   title: string;
@@ -61,6 +69,14 @@ export interface IDiscoveredLead {
   rawSampleText?: string;
   /** Public documents the portal lists for this tender. */
   documentCount?: number;
+  /**
+   * Set when the source record is a cancellation, regret letter, award notice or
+   * bidder list rather than an invitation to bid. Kept visible for reference and
+   * never counted as an open opportunity.
+   */
+  noticeType?: 'cancellation' | 'regret' | 'bidder_list' | 'award' | null;
+  /** False for a notice: nothing to bid on. */
+  opportunity?: boolean;
 }
 
 export interface IUserProfile {

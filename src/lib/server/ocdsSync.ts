@@ -39,6 +39,55 @@ export function findCidbGrade(text: string): string | undefined {
   return m ? `${m[1]}${m[2].toUpperCase()}` : undefined;
 }
 
+/**
+ * What a source record actually is. Most are invitations to bid; some are the
+ * buyer closing, awarding or listing a tender it already ran, and those must
+ * never be shown to a business as an opportunity to bid on.
+ *
+ * Read from the record's own words, never guessed: the portal puts the type at
+ * the front of the description ("Cancellation of ...", "CANCELLATION- ...",
+ * "Regret Letter - ...", "LIST OF BIDDERS- ...", "PUBLICATION OF NAMES: ...").
+ * A rule that is too broad would hide a real tender, so every rule is anchored
+ * to the opening words or to an explicit phrase, and "re-advert" is not a
+ * notice: a re-advertised tender is a live opportunity.
+ */
+export type NoticeType = 'cancellation' | 'regret' | 'bidder_list' | 'award';
+
+const NOTICE_RULES: { type: NoticeType; pattern: RegExp }[] = [
+  { type: 'cancellation', pattern: /^\s*(?:tender\s+)?cancel(?:l)?ation\b/i },
+  { type: 'cancellation', pattern: /^\s*cancelled\b/i },
+  { type: 'cancellation', pattern: /expired\s+tender\s+validity/i },
+  // Said mid-sentence, but explicitly about the tender itself.
+  { type: 'cancellation', pattern: /\b(?:would\s+like\s+to|wishes\s+to|hereby)\s+cancel\s+the\s+tender\b/i },
+  { type: 'cancellation', pattern: /\btender\s+(?:has\s+been|is|was)\s+cancel(?:l)?ed\b/i },
+  // The portal sometimes appends the type to the work description instead of
+  // leading with it: "... for a period of 7 years. - Cancellation".
+  { type: 'cancellation', pattern: /(?:^|[-\u2013:(\s])cancel(?:l)?ation\s*\)?\s*$/i },
+  { type: 'regret', pattern: /^\s*regret\s+letter\b/i },
+  { type: 'bidder_list', pattern: /^\s*list\s+of\s+(?:bidders|participants)\b/i },
+  { type: 'bidder_list', pattern: /^\s*publication\s+of\s+names\b/i },
+  { type: 'award', pattern: /^\s*award(?:ed)?(?:\s+notice)?\s*(?:of|[-:–]|\b)/i },
+];
+
+/**
+ * The notice type of a whole record. The description is checked first and on
+ * its own, because a prefix rule must see the opening words: the OCDS title is
+ * often just the reference ("E0526BMSERIC"), which would hide the words behind
+ * it if the two were joined.
+ */
+export function recordNoticeType(title: string | undefined, description: string | undefined, status?: string | null): NoticeType | null {
+  return noticeTypeOf(description, status) || noticeTypeOf(title, status);
+}
+
+/** The notice type of a source record, or null when it is an invitation to bid. */
+export function noticeTypeOf(text: string | undefined | null, status?: string | null): NoticeType | null {
+  const t = typeof text === 'string' ? text.trim() : '';
+  if (t) for (const rule of NOTICE_RULES) if (rule.pattern.test(t)) return rule.type;
+  // The source sometimes says it in the status instead of the words.
+  if (typeof status === 'string' && /cancel|unsuccessful/i.test(status)) return 'cancellation';
+  return null;
+}
+
 export interface OcdsTenderRecord {
   title: string;
   referenceNumber: string;
@@ -54,6 +103,8 @@ export interface OcdsTenderRecord {
   publishedAt: string | null;
   /** False: this feed does not carry requirements; the analyzer must read the PDF. */
   requirementsKnown: false;
+  /** Set when this record is a cancellation, regret, award or bidder list, not an invitation to bid. */
+  noticeType?: NoticeType | null;
   source: string;
 }
 
@@ -85,6 +136,7 @@ export function mapOcdsRelease(release: any, now: Date): OcdsTenderRecord | null
       .map((d: any) => ({ title: clean(d.title), url: d.url })),
     publishedAt: tender.tenderPeriod?.startDate || release.date || null,
     requirementsKnown: false,
+    noticeType: recordNoticeType(title, description, tender.status),
     source: OCDS_SOURCE_LABEL
   };
 }
@@ -261,6 +313,7 @@ export function mapPortalRow(row: any, now: Date): OcdsTenderRecord | null {
     documents: portalDocuments(row.supportDocument),
     publishedAt: portalDateToIso(row.date_Published),
     requirementsKnown: false,
+    noticeType: recordNoticeType(shortTitle(description), description, clean(row.status)),
     source: PORTAL_SOURCE_LABEL
   };
 }

@@ -21,6 +21,8 @@ export interface ShortlistTender {
   category?: string;
   cidbGradingRequired?: string;
   estimatedBudget?: string;
+  /** Set when the source record is a cancellation, regret, award or bidder list: never an opportunity. */
+  noticeType?: string | null;
   extractedComplianceChecklist?: {
     csdRequired?: boolean;
     sarsPinRequired?: boolean;
@@ -163,6 +165,10 @@ export function rankTenderAgainstProfile(
   profile: ShortlistProfile,
   now: Date
 ): ShortlistItem | null {
+  // A notice is not an opportunity: a buyer cancelling, awarding or listing
+  // bidders on a tender must never appear as something to bid on, whatever its
+  // closing date says. It stays visible in Discovery, marked, for reference.
+  if (tender.noticeType) return null;
   const closing = parseClosingDate(tender.closingDate);
   if (!closing) return null;
   // Off the shortlist at the closing moment itself, not at the end of that day.

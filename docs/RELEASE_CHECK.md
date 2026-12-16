@@ -17,6 +17,17 @@ the list.
 | 3 | Recently closed | A tender is off the shortlist from its closing instant, not at the end of that day. A tender closing a minute later is still listed. |
 | 4 | Shortlist and morning email agree | For one account, the same tender carries the same verdict in the list and in the 06:00 email, read from the same feed snapshot. |
 | 5 | Separate accounts | One account's analysis changes that account's list and email only. The other account still reads "Requirements not read yet", and its email carries no trace of the first account. |
+| 6 | Notices are not leads | A cancellation, regret letter, award notice or bidder list never appears in the shortlist or the 06:00 email and is never counted as open, while a genuine tender and an ordinary addendum stay eligible. The notice itself stays visible in Discovery, labelled. |
+
+## Why check 6 exists
+
+On 16 December an Eskom cancellation notice (E0526BMSERIC, "Cancellation of
+Supply and delivery of Capex Modular Building and facilities at various Power
+Stations") was one of the eight open tenders in a real 06:00 digest, marked
+"closes today". Eskom's own addendum said the tender's validity had expired and
+it would be re-advertised, so it was never an invitation to bid. The notice type
+is now read from the record's own words, and a notice is excluded from the open
+count, the shortlist and the email while staying visible in Discovery.
 
 ## The synthetic half (automated, passes today)
 
