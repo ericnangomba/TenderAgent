@@ -11,6 +11,12 @@ import type { IUserProfile } from '../types/tender';
  *   about experience, staff, equipment or certification.
  * - No invented prices. Budget arithmetic uses only quantities and rates the
  *   bidder typed, and the contract period only when the document states one.
+ * - The contract period is the contract, engagement or service period the document
+ *   states. A warranty, maintenance, guarantee or defect-liability period is never
+ *   used as the contract period, years are never read as months, and where the
+ *   document states more than one period the bidder chooses instead.
+ * - No total while any line is unpriced: the subtotal is labelled partial and VAT
+ *   and the total are withheld until every line has a price.
  * - Nothing is submitted anywhere. The draft is text the bidder downloads.
  *
  * Client and server safe: no Node built-ins.
@@ -101,6 +107,14 @@ export interface ProposalBudget {
   lines: BudgetLineResult[];
   completeLines: number;
   incompleteLines: number;
+  /** Competing contract periods the document states, for the bidder to choose between. Empty when it states one or none. */
+  periodChoices: ContractPeriodCandidate[];
+  /** Periods the document states that are not the contract period (warranty, maintenance, guarantee, defect liability). */
+  otherPeriods: ContractPeriodCandidate[];
+  /** True when at least one line is unpriced, so the subtotal covers only the completed lines. */
+  subtotalPartial: boolean;
+  /** True when every line has a price, so the total is a complete figure. */
+  totalsComplete: boolean;
   subtotal: number | null;
   vatAmount: number | null;
   total: number | null;
@@ -159,39 +173,205 @@ export function money(n: number): string {
   return `${negative ? '-' : ''}R ${whole.replace(/\B(?=(\d{3})+$)/g, ' ')}.${cents}`;
 }
 
-const MONTH_WORDS: Record<string, number> = {
-  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
-  eleven: 11, twelve: 12, eighteen: 18, twenty: 20, 'twenty-four': 24, 'twenty four': 24, thirty: 30, 'thirty-six': 36, 'thirty six': 36
+const NUMBER_ONES: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9
 };
+const NUMBER_TEENS: Record<string, number> = {
+  ten: 10, eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17, eighteen: 18, nineteen: 19
+};
+const NUMBER_TENS: Record<string, number> = { twenty: 20, thirty: 30, forty: 40, fifty: 50, sixty: 60 };
 
-/**
- * Reads the contract period the document states, and returns the sentence it came
- * from. Returns null rather than guessing: no period is assumed.
- */
-export function findContractPeriod(text?: string | null): { months: number; phrase: string } | null {
-  const body = clean(text);
-  if (!body) return null;
-  const patterns: RegExp[] = [
-    /(?:period|duration|term|contract period)\s*(?:of|is|shall be|will be|:)?\s*(\d{1,3})\s*(months?|years?)/i,
-    /(\d{1,3})\s*[- ]?\s*(?:month|year)s?\s*(?:period|contract|term|duration|agreement)/i,
-    /(?:period(?:\s+of)?|duration(?:\s+of)?|term(?:\s+of)?|contract(?:\s+period)?|for)\s+([a-z-]+)\s*\(\s*(\d{1,3})\s*\)\s*(months?|years?)/i,
-    /(?:period|duration|term)\s*(?:of|is|:)?\s*([a-z-]+)\s*(months?|years?)/i
-  ];
-  for (const re of patterns) {
-    const m = body.match(re);
-    if (!m) continue;
-    let months: number | null = null;
-    const numeric = m[2] && /^\d{1,3}$/.test(m[2]) ? Number(m[2]) : /^\d{1,3}$/.test(m[1]) ? Number(m[1]) : null;
-    const unit = /year/i.test(m[m.length - 1]) ? 'year' : 'month';
-    if (numeric !== null) months = unit === 'year' ? numeric * 12 : numeric;
-    else {
-      const word = MONTH_WORDS[m[1].toLowerCase()];
-      if (word) months = unit === 'year' ? word * 12 : word;
-    }
-    if (!months || months <= 0 || months > 120) continue;
-    return { months, phrase: clean(m[0]) };
+function numberFromWords(raw: string): number | null {
+  const parts = raw.toLowerCase().split(/[-\s]+/).filter(Boolean);
+  if (parts.length === 1) return NUMBER_ONES[parts[0]] ?? NUMBER_TEENS[parts[0]] ?? NUMBER_TENS[parts[0]] ?? null;
+  if (parts.length === 2) {
+    const tens = NUMBER_TENS[parts[0]];
+    const ones = NUMBER_ONES[parts[1]];
+    if (tens && ones) return tens + ones;
   }
   return null;
+}
+
+/** A year is always twelve months; the unit the document uses is never dropped. */
+const monthsPerUnit = (unit: string): number => (/^year/i.test(unit) ? 12 : 1);
+
+/**
+ * What the sentence around a period says the period is for. A warranty,
+ * maintenance, guarantee or defect-liability period is not the contract period.
+ */
+export type PeriodKind = 'contract' | 'warranty' | 'maintenance' | 'guarantee' | 'defect_liability' | 'unclear';
+
+export interface ContractPeriodCandidate {
+  months: number;
+  /** The words the period was read from, including the period anchor when there is one. */
+  phrase: string;
+  kind: PeriodKind;
+  /** 3 = the document names it as the contract period, 2 = a plain period/duration/term, 1 = a bare "24-month contract". */
+  strength: 1 | 2 | 3;
+  /** Character offset in the cleaned text, so candidates stay in the document's order. */
+  at: number;
+}
+
+export interface ContractPeriodReading {
+  /** The contract period, or null when the document states none, or states more than one and nothing picks one. */
+  months: number | null;
+  phrase: string | null;
+  kind: PeriodKind | null;
+  /** Every period the document states, in document order. */
+  candidates: ContractPeriodCandidate[];
+  /** The contract-period candidates a bidder must choose between. Empty unless `ambiguous`. */
+  choices: ContractPeriodCandidate[];
+  /** True when the document states more than one contract period and nothing disambiguates it. */
+  ambiguous: boolean;
+}
+
+const PERIOD_KEYWORDS: Array<{ kind: PeriodKind; re: RegExp }> = [
+  { kind: 'defect_liability', re: /\b(?:defects?\s+liabilit(?:y|ies)|latent\s+defects?|defects?\s+liability\s+period)\b/gi },
+  { kind: 'guarantee', re: /\bguarantee(?:d|s)?\b/gi },
+  { kind: 'warranty', re: /\bwarrant(?:y|ies)\b/gi },
+  { kind: 'maintenance', re: /\bmaintenance\b/gi },
+  { kind: 'contract', re: /\b(?:contract|contracts|engagement|appointment|agreement|lease|concession)\b|\bservice\s+(?:period|contract|agreement|term)\b/gi }
+];
+
+/** The sentence a period sits in. Colons stay inside it, so "Duration: 24 months" keeps its anchor. */
+function sentenceAround(body: string, at: number, end: number): { start: number; end: number } {
+  let start = at;
+  while (start > 0 && !/[.;!?\n]/.test(body[start - 1])) start--;
+  let stop = end;
+  while (stop < body.length && !/[.;!?\n]/.test(body[stop])) stop++;
+  return { start, end: stop };
+}
+
+/** The clause a period sits in: a sentence cut at commas and joining words, so each number keeps its own anchor. */
+const CLAUSE_BOUNDARY = /[,;:!?\n]|\b(?:and|but|with|plus|while|whereas|also)\b/gi;
+
+function clauseAround(body: string, at: number, end: number, span: { start: number; end: number }): { start: number; end: number } {
+  let start = span.start;
+  let stop = span.end;
+  CLAUSE_BOUNDARY.lastIndex = 0;
+  for (let m = CLAUSE_BOUNDARY.exec(body); m; m = CLAUSE_BOUNDARY.exec(body)) {
+    const boundaryStart = m.index;
+    const boundaryEnd = boundaryStart + m[0].length;
+    if (boundaryEnd <= at && boundaryStart > start) start = boundaryEnd;
+    if (boundaryStart >= end && boundaryEnd <= stop) { stop = boundaryStart; break; }
+  }
+  return { start, end: stop };
+}
+
+/** The closest period keyword in the sentence wins, so "12-month warranty" is a warranty even beside the word contract. */
+function classifyPeriod(body: string, at: number, end: number): PeriodKind {
+  const span = sentenceAround(body, at, end);
+  // Look inside the number's own clause first: in "the maintenance period is 6 months
+  // and the service period is 36 months" each number belongs to the anchor beside it.
+  const clause = clauseAround(body, at, end, span);
+  return classifyIn(body, clause.start, clause.end, at, end)
+    || classifyIn(body, span.start, span.end, at, end)
+    || 'unclear';
+}
+
+function classifyIn(body: string, from: number, to: number, at: number, end: number): PeriodKind | null {
+  const window = body.slice(from, to);
+  let best: { kind: PeriodKind; distance: number } | null = null;
+  for (const { kind, re } of PERIOD_KEYWORDS) {
+    re.lastIndex = 0;
+    for (let m = re.exec(window); m; m = re.exec(window)) {
+      const keywordStart = from + m.index;
+      const keywordEnd = keywordStart + m[0].length;
+      const distance = keywordEnd <= at ? at - keywordEnd : keywordStart >= end ? keywordStart - end : 0;
+      if (!best || distance < best.distance) best = { kind, distance };
+    }
+  }
+  return best ? best.kind : null;
+}
+
+/** The period anchor in front of the number, kept with the number so the quote reads on its own. */
+function periodPhrase(body: string, at: number, end: number): string {
+  const from = Math.max(0, at - 80);
+  const before = body.slice(from, at);
+  const anchor = /(?:the\s+)?(?:(?:contract|engagement|appointment|agreement|service|support|maintenance|warranty|guarantee|defect|liability)\s+){0,2}(?:period|duration|term|tenure)\b[^.;\n]{0,20}$/i.exec(before);
+  return clean(body.slice(anchor ? from + anchor.index : at, end));
+}
+
+/** How clearly the sentence says this is the contract period. */
+function periodStrength(before: string): 1 | 2 | 3 {
+  const tail = before.slice(-60);
+  if (/(?:contract|agreement|engagement|appointment|lease)(?:'s)?\s+(?:period|term|duration|tenure)\b[^.;\n]{0,25}$/i.test(tail)) return 3;
+  if (/(?:period|term|duration|tenure)\s+of\s+(?:the\s+)?(?:contract|agreement|engagement|appointment|lease)\b[^.;\n]{0,25}$/i.test(tail)) return 3;
+  if (/(?:period|term|duration|tenure)\b[^.;\n]{0,25}$/i.test(tail)) return 2;
+  return 1;
+}
+
+/** "10 years of experience" and "within 12 months" are not contract periods. */
+const NOT_A_PERIOD_AFTER = /^\s*'?\s*(?:of\s+)?(?:relevant\s+|proven\s+|demonstrable\s+|similar\s+)?(?:experience|existence|establishment|trading|business|operation|operating|track\s+record|registration|age|old)\b/i;
+const NOT_A_PERIOD_BEFORE = /(?:\bwithin|\bafter|\bbefore|\bevery|\beach|\bper|\bunder|\bover|\bat least|\bminimum of|\bmore than|\bless than)\s*$/i;
+
+interface RawPeriod { at: number; end: number; months: number }
+
+function rawPeriods(body: string): RawPeriod[] {
+  const found: RawPeriod[] = [];
+  const add = (at: number, end: number, months: number) => {
+    if (!months || months <= 0 || months > 120) return;
+    if (found.some(p => at < p.end && end > p.at)) return;
+    if (NOT_A_PERIOD_AFTER.test(body.slice(end, end + 40))) return;
+    if (NOT_A_PERIOD_BEFORE.test(body.slice(Math.max(0, at - 30), at))) return;
+    found.push({ at, end, months });
+  };
+
+  const parenthetical = /\b([a-z]+(?:[-\s][a-z]+)?)\s*\(\s*(\d{1,3})\s*\)\s*(months?|years?)\b/gi;
+  for (let m = parenthetical.exec(body); m; m = parenthetical.exec(body)) {
+    add(m.index, m.index + m[0].length, Number(m[2]) * monthsPerUnit(m[3]));
+  }
+  const numeric = /\b(\d{1,3})\s*[-\s]?\s*(months?|years?)\b/gi;
+  for (let m = numeric.exec(body); m; m = numeric.exec(body)) {
+    add(m.index, m.index + m[0].length, Number(m[1]) * monthsPerUnit(m[2]));
+  }
+  const words = /\b([a-z]+(?:[-\s][a-z]+)?)\s*(?:-\s*|\s)(months?|years?)\b/gi;
+  for (let m = words.exec(body); m; m = words.exec(body)) {
+    const n = numberFromWords(m[1]);
+    if (n) { add(m.index, m.index + m[0].length, n * monthsPerUnit(m[2])); continue; }
+    // "for two years" starts at "for": retry from the next word so the number is read.
+    words.lastIndex = m.index + 1;
+  }
+  return found.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * Reads every period the document states, says what each one is for, and picks the
+ * contract period only when the document leaves one answer. A warranty, maintenance,
+ * guarantee or defect-liability period is never used as the contract period, and
+ * where two contract periods compete the bidder is given the choice instead.
+ */
+export function readContractPeriod(text?: string | null): ContractPeriodReading {
+  const empty: ContractPeriodReading = { months: null, phrase: null, kind: null, candidates: [], choices: [], ambiguous: false };
+  const body = clean(text);
+  if (!body) return empty;
+
+  const candidates: ContractPeriodCandidate[] = rawPeriods(body).map(p => ({
+    months: p.months,
+    phrase: periodPhrase(body, p.at, p.end),
+    kind: classifyPeriod(body, p.at, p.end),
+    strength: periodStrength(body.slice(0, p.at)),
+    at: p.at
+  }));
+
+  const usable = candidates.filter(c => c.kind === 'contract' || c.kind === 'unclear');
+  if (!usable.length) return { ...empty, candidates };
+  const bestKind: PeriodKind = usable.some(c => c.kind === 'contract') ? 'contract' : 'unclear';
+  const sameKind = usable.filter(c => c.kind === bestKind);
+  const topStrength = Math.max(...sameKind.map(c => c.strength));
+  const top = sameKind.filter(c => c.strength === topStrength);
+  const distinct = Array.from(new Set(top.map(c => c.months)));
+  if (distinct.length > 1) return { months: null, phrase: null, kind: null, candidates, choices: top, ambiguous: true };
+  return { months: top[0].months, phrase: top[0].phrase, kind: top[0].kind, candidates, choices: [], ambiguous: false };
+}
+
+/**
+ * The contract period the document states, when it states one. Returns null rather
+ * than guessing: no period is assumed, and competing periods are left to the bidder.
+ */
+export function findContractPeriod(text?: string | null): { months: number; phrase: string } | null {
+  const reading = readContractPeriod(text);
+  return reading.months === null ? null : { months: reading.months, phrase: reading.phrase || '' };
 }
 
 export function computeBudget(input: {
@@ -200,6 +380,8 @@ export function computeBudget(input: {
   vat?: VatTreatment;
   vatRate?: number | null;
   lines?: BudgetLineInput[];
+  periodChoices?: ContractPeriodCandidate[];
+  otherPeriods?: ContractPeriodCandidate[];
 }): ProposalBudget {
   const vat: VatTreatment = input.vat || 'not_stated';
   const enteredMonths = typeof input.months === 'number' && Number.isFinite(input.months) && input.months > 0 ? input.months : null;
@@ -209,6 +391,8 @@ export function computeBudget(input: {
   // confirms it. Nothing is assumed about the contract length.
   const months = monthsProvisional ? null : enteredMonths;
   const vatRate = typeof input.vatRate === 'number' && Number.isFinite(input.vatRate) && input.vatRate >= 0 && input.vatRate <= 100 ? input.vatRate : null;
+  const periodChoices = input.periodChoices || [];
+  const otherPeriods = input.otherPeriods || [];
   const notes: string[] = [];
   const lines: BudgetLineResult[] = (input.lines || []).map((line, index) => {
     const id = line.id || `line-${index + 1}`;
@@ -234,11 +418,15 @@ export function computeBudget(input: {
 
   const completeLines = lines.filter(l => l.complete).length;
   const incompleteLines = lines.length - completeLines;
+  const allLinesPriced = lines.length > 0 && incompleteLines === 0;
   const subtotal = completeLines > 0 ? round2(lines.reduce((sum, l) => sum + (l.amount || 0), 0)) : null;
+  const subtotalPartial = subtotal !== null && incompleteLines > 0;
 
   let vatAmount: number | null = null;
   let total: number | null = null;
-  if (subtotal !== null) {
+  // VAT and the total are withheld while any line is unpriced: a total over part of
+  // the schedule reads as the bid price and understates it.
+  if (subtotal !== null && allLinesPriced) {
     if (vat === 'not_stated') {
       notes.push('VAT treatment is not set, so no VAT is calculated and no total is shown. Say whether your prices include or exclude VAT.');
     } else if (vatRate === null) {
@@ -255,10 +443,31 @@ export function computeBudget(input: {
   if (incompleteLines > 0) notes.push(incompleteLines === 1
     ? '1 line still needs information, so the subtotal covers only the completed lines.'
     : `${incompleteLines} lines still need information, so the subtotal covers only the completed lines.`);
+  if (subtotalPartial) notes.push(`The subtotal is partial: ${completeLines} of ${lines.length} lines are priced. VAT and the total stay withheld until every line has a price.`);
   notes.push('These are your own quantities and rates multiplied out. This is not a price estimate or advice.');
   if (monthsProvisional) notes.push('The contract period was read from the document and is not confirmed yet, so monthly lines are not totalled.');
+  if (periodChoices.length) notes.push(`The document states more than one contract period (${periodChoices.map(c => `${c.months} months`).join(', ')}). Choose one before monthly lines can be totalled.`);
+  if (otherPeriods.length) notes.push(`The document also states ${otherPeriods.map(c => `a ${c.months}-month ${c.kind.replace('_', ' ')} period`).join(', ')}, which is not the contract period and is not used here.`);
 
-  return { months: enteredMonths, monthsConfirmed, monthsProvisional, monthsSource: null, vat, vatRate, lines, completeLines, incompleteLines, subtotal, vatAmount, total, notes };
+  return {
+    months: enteredMonths,
+    monthsConfirmed,
+    monthsProvisional,
+    monthsSource: null,
+    vat,
+    vatRate,
+    lines,
+    completeLines,
+    incompleteLines,
+    periodChoices,
+    otherPeriods,
+    subtotalPartial,
+    totalsComplete: allLinesPriced,
+    subtotal,
+    vatAmount,
+    total,
+    notes
+  };
 }
 
 function headerGaps(bidder: TechnicalProposalDraft['bidder'], needsCidb: boolean): ProposalGap[] {
@@ -424,16 +633,23 @@ export function buildTechnicalProposalDraft(input: {
     });
   }
 
-  const fromText = findContractPeriod(rawText);
-  const period = input.months && input.months > 0
-    ? { months: input.months, phrase: null as string | null }
-    : fromText;
+  const reading = readContractPeriod(rawText);
+  const typedMonths = input.months && input.months > 0 ? input.months : null;
+  const period = typedMonths ? { months: typedMonths } : reading.months !== null ? { months: reading.months } : null;
   // A period the bidder typed is theirs. A period read from the document stays
   // provisional until the bidder confirms it, and is never used in arithmetic first.
-  const monthsConfirmed = input.months && input.months > 0
-    ? input.monthsConfirmed !== false
-    : input.monthsConfirmed === true;
+  const monthsConfirmed = typedMonths ? input.monthsConfirmed !== false : input.monthsConfirmed === true;
   const budgetProvisional = Boolean(period) && !monthsConfirmed;
+  // Warranty, maintenance, guarantee and defect-liability periods are quoted so the
+  // bidder can see them, but they are never offered as the contract period.
+  const otherPeriods = reading.candidates.filter(c => c.kind !== 'contract' && c.kind !== 'unclear');
+  const periodLine = period
+    ? `Contract period: ${period.months} months${reading.phrase ? `, from the tender's wording "${reading.phrase}"` : ''}${budgetProvisional ? ' - read from the document and NOT yet confirmed; confirm it before you rely on the programme.' : '.'}`
+    : reading.ambiguous
+      ? `Contract period: the document states more than one and does not say which is the contract period - ${reading.choices.map(c => `${c.months} months ("${c.phrase}")`).join('; ')}. Choose one before you rely on the programme.`
+      : otherPeriods.length
+        ? `Contract period: [the document text states only ${otherPeriods.map(c => `a ${c.months}-month ${c.kind.replace('_', ' ')} period ("${c.phrase}")`).join(' and ')}, which is not the contract period. Enter the contract period from the tender document.]`
+        : '[The document text did not state a contract period. Enter it from the tender document; no period is assumed here.]';
 
   sections.push({
     id: 'delivery-plan',
@@ -442,12 +658,16 @@ export function buildTechnicalProposalDraft(input: {
     body: [
       '[Set out the phases of the work, what happens in each, and when. Use the delivery requirements and contract period the tender states.]',
       '',
-      period
-        ? `Contract period: ${period.months} months${fromText?.phrase ? `, from the tender's wording "${fromText.phrase}"` : ''}${budgetProvisional ? ' - read from the document and NOT yet confirmed; confirm it before you rely on the programme.' : '.'}`
-        : '[The document text did not state a contract period. Enter it from the tender document; no period is assumed here.]',
+      periodLine,
       '[No dates or milestones have been filled in for you.]'
     ].join('\n'),
-    gaps: period ? (budgetProvisional ? ['Confirm the contract period read from the document.'] : []) : ['The contract period is not set.']
+    gaps: period
+      ? (budgetProvisional ? ['Confirm the contract period read from the document.'] : [])
+      : reading.ambiguous
+        ? ['The document states more than one contract period; choose the one the tender means.']
+        : otherPeriods.length
+          ? ['The document states only a warranty, maintenance, guarantee or defect-liability period; enter the contract period.']
+          : ['The contract period is not set.']
   });
 
   const budget = computeBudget({
@@ -455,11 +675,13 @@ export function buildTechnicalProposalDraft(input: {
     monthsConfirmed,
     vat: input.vat || 'not_stated',
     vatRate: input.vatRate ?? null,
-    lines: input.lines || []
+    lines: input.lines || [],
+    periodChoices: typedMonths ? [] : reading.ambiguous ? reading.choices : [],
+    otherPeriods
   });
   // The sentence the document uses stays attached even when the bidder typed the
   // number themselves, so the screen can show where the period came from.
-  budget.monthsSource = fromText?.phrase || null;
+  budget.monthsSource = reading.phrase || null;
 
   sections.push({
     id: 'commercial',
@@ -497,7 +719,23 @@ export function buildTechnicalProposalDraft(input: {
 function budgetGaps(budget: ProposalBudget): ProposalGap[] {
   const gaps: ProposalGap[] = [];
   if (budget.months === null) {
-    gaps.push({ id: 'period', what: 'Contract period in months', where: 'The contract period stated in the tender document', area: 'budget' });
+    if (budget.periodChoices.length) {
+      gaps.push({
+        id: 'period-choice',
+        what: `Choose the contract period: the document states ${budget.periodChoices.map(c => `${c.months} months ("${c.phrase}")`).join(' and ')}`,
+        where: 'The contract period in the tender document, then enter or pick it here',
+        area: 'budget'
+      });
+    } else if (budget.otherPeriods.length) {
+      gaps.push({
+        id: 'period',
+        what: `Contract period in months (the document states only ${budget.otherPeriods.map(c => `a ${c.months}-month ${c.kind.replace('_', ' ')} period`).join(' and ')}, which is not the contract period)`,
+        where: 'The contract period stated in the tender document',
+        area: 'budget'
+      });
+    } else {
+      gaps.push({ id: 'period', what: 'Contract period in months', where: 'The contract period stated in the tender document', area: 'budget' });
+    }
   } else if (budget.monthsProvisional) {
     gaps.push({ id: 'period-confirm', what: `Confirm the ${budget.months}-month contract period read from the document`, where: 'The contract period in the tender document, then confirm it here', area: 'budget' });
   }
@@ -543,9 +781,13 @@ function budgetNarrative(budget: ProposalBudget): string {
     }
   }
   lines.push('');
-  lines.push(`Subtotal: ${budget.subtotal !== null ? money(budget.subtotal) : '[not totalled]'}${budget.incompleteLines ? ' (completed lines only)' : ''}`);
+  lines.push(`Subtotal${budget.subtotalPartial ? ' (PARTIAL - completed lines only)' : ''}: ${budget.subtotal !== null ? money(budget.subtotal) : '[not totalled]'}${budget.subtotalPartial ? ` (${budget.completeLines} of ${budget.lines.length} lines priced)` : ''}`);
   const rateLabel = budget.vatRate !== null ? `VAT at ${budget.vatRate}%` : 'VAT';
-  if (budget.vat === 'excluded') {
+  if (!budget.totalsComplete) {
+    // Nothing here may read as the bid price while a line is unpriced.
+    lines.push('VAT: [withheld - every line must have a price first]');
+    lines.push('Total: [withheld - every line must have a price before a total is shown]');
+  } else if (budget.vat === 'excluded') {
     lines.push(`${rateLabel}: ${budget.vatAmount !== null ? money(budget.vatAmount) : '[enter the VAT rate that applies to you]'}`);
     lines.push(`Total including VAT: ${budget.total !== null ? money(budget.total) : '[not totalled]'}`);
   } else if (budget.vat === 'included') {
@@ -625,11 +867,17 @@ export function buildProposalDoc(draft: TechnicalProposalDraft): string {
     <thead><tr><th>Line</th><th>Quantity</th><th>Your rate</th><th>Amount</th><th>Note</th></tr></thead>
     <tbody>${rows || '<tr><td colspan="5">[No priced lines yet. Add your own quantities and rates.]</td></tr>'}</tbody>
   </table>
-  <p><strong>Subtotal:</strong> ${escapeHtml(draft.budget.subtotal !== null ? money(draft.budget.subtotal) : '[not totalled]')}</p>
-  <p><strong>VAT:</strong> ${escapeHtml(draft.budget.vat === 'not_stated'
-    ? '[say whether your prices include or exclude VAT]'
-    : `${draft.budget.vat === 'excluded' ? 'excluded' : 'included'}${draft.budget.vatRate !== null ? `, at the ${draft.budget.vatRate}% you entered` : ', rate not entered'}: ${draft.budget.vatAmount !== null ? money(draft.budget.vatAmount) : '[not calculated]'}`)}</p>
-  <p><strong>Total:</strong> ${escapeHtml(draft.budget.total !== null ? money(draft.budget.total) : '[not totalled]')}</p>
+  <p><strong>Subtotal${draft.budget.subtotalPartial ? ' (PARTIAL - completed lines only)' : ''}:</strong> ${escapeHtml(draft.budget.subtotal !== null ? money(draft.budget.subtotal) : '[not totalled]')}</p>
+  <p><strong>VAT:</strong> ${escapeHtml(!draft.budget.totalsComplete
+    ? '[withheld until every line has a price]'
+    : draft.budget.vat === 'not_stated'
+      ? '[say whether your prices include or exclude VAT]'
+      : `${draft.budget.vat === 'excluded' ? 'excluded' : 'included'}${draft.budget.vatRate !== null ? `, at the ${draft.budget.vatRate}% you entered` : ', rate not entered'}: ${draft.budget.vatAmount !== null ? money(draft.budget.vatAmount) : '[not calculated]'}`)}</p>
+  <p><strong>Total:</strong> ${escapeHtml(draft.budget.total !== null
+    ? money(draft.budget.total)
+    : !draft.budget.totalsComplete && draft.budget.lines.length
+      ? '[withheld until every line has a price]'
+      : '[not totalled]')}</p>
   <h2>Before you send this</h2>
   ${draft.gaps.length
     ? `<ul>${draft.gaps.map(g => `<li>${escapeHtml(g.what)} - from ${escapeHtml(g.where)}</li>`).join('')}</ul>`

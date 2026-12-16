@@ -7,7 +7,8 @@ import {
   computeBudget,
   findContractPeriod,
   money,
-  PROPOSAL_DISCLAIMER
+  PROPOSAL_DISCLAIMER,
+  readContractPeriod
 } from '../src/lib/utils/technicalProposal';
 
 const syntheticTender = {
@@ -253,4 +254,168 @@ test('money reads as rand with space thousands and two decimals', () => {
   assert.equal(money(15525), 'R 15 525.00');
   assert.equal(money(1234567.891), 'R 1 234 567.89');
   assert.equal(money(33.335), 'R 33.34');
+});
+
+test('a two-year contract is read as 24 months, never as 2', () => {
+  // The defect: "2-year contract" was read as 2 months, which understates a bid.
+  assert.equal(findContractPeriod('A 2-year contract is envisaged.')?.months, 24);
+  assert.equal(findContractPeriod('The contract will be for a period of 2 years from the date of award.')?.months, 24);
+  assert.equal(findContractPeriod('The contract is for two years.')?.months, 24);
+  assert.equal(findContractPeriod('The contract is for 2 years.')?.months, 24);
+  assert.equal(findContractPeriod('The contract is for 24 months.')?.months, 24);
+  assert.equal(findContractPeriod('The contract is for twenty-four (24) months.')?.months, 24);
+  assert.equal(findContractPeriod('The appointment is for three (3) years.')?.months, 36);
+  // A period stated in months stays in months: no conversion in either direction.
+  assert.equal(findContractPeriod('The contract period is 2 months.')?.months, 2);
+  assert.equal(findContractPeriod('The contract period is 36 months.')?.months, 36);
+  // Experience and delivery deadlines are not contract periods.
+  assert.equal(findContractPeriod('Bidders must have 10 years of experience in similar contracts.'), null);
+  assert.equal(findContractPeriod('The service must be delivered within 12 months of award.'), null);
+
+  const draft = buildTechnicalProposalDraft({
+    tender: { ...syntheticTender, rawTextExcerpt: 'A 2-year contract is envisaged.' },
+    profile: confirmedProfile,
+    monthsConfirmed: true,
+    lines: [{ id: 'a', description: 'Monthly support', unit: '', basis: 'per_month', quantity: null, rate: 1000 }]
+  });
+  assert.equal(draft.budget.months, 24);
+  assert.equal(draft.budget.lines[0].amount, 24000, 'a 2-year contract prices 24 months, not 2');
+});
+
+test('a warranty, maintenance, guarantee or defect period is never used as the contract period', () => {
+  const cases: Array<[string, number]> = [
+    ['This is a 24-month contract with a 12-month warranty period.', 24],
+    ['A 12-month warranty period applies. The contract period is 24 months.', 24],
+    ['The contract period is 24 months. The warranty period is 12 months.', 24],
+    ['The defect liability period is 12 months. The contract period is 24 months.', 24],
+    ['The maintenance period is 6 months and the service period is 36 months.', 36],
+    ['The guarantee period is 12 months, and the engagement period is 24 months.', 24],
+    ['The contract period shall be 3 years, with a further 12-month extension option.', 36]
+  ];
+  for (const [text, months] of cases) {
+    const reading = readContractPeriod(text);
+    assert.equal(reading.months, months, text);
+    assert.equal(reading.ambiguous, false, text);
+    assert.equal(reading.kind, 'contract', text);
+  }
+
+  // Only a warranty is stated: no contract period is invented from it, and the
+  // warranty is shown as something that is not the contract period.
+  const onlyWarranty = readContractPeriod('A 12-month warranty period applies to all work.');
+  assert.equal(onlyWarranty.months, null);
+  assert.equal(onlyWarranty.candidates.length, 1);
+  assert.equal(onlyWarranty.candidates[0].kind, 'warranty');
+
+  const draft = buildTechnicalProposalDraft({
+    tender: { ...syntheticTender, rawTextExcerpt: 'A 12-month warranty period applies to all work.' },
+    profile: confirmedProfile
+  });
+  assert.equal(draft.budget.months, null);
+  assert.equal(draft.budget.otherPeriods[0].months, 12);
+  assert.equal(draft.budget.otherPeriods[0].kind, 'warranty');
+  assert.ok(draft.gaps.some(g => g.id === 'period' && /warranty/.test(g.what)));
+  assert.match(draft.sections.find(s => s.id === 'delivery-plan')!.body, /not the contract period/);
+});
+
+test('two competing contract periods are surfaced for the bidder, not silently picked', () => {
+  const text = 'The contract period is 24 months. The engagement period is 36 months.';
+  const reading = readContractPeriod(text);
+  assert.equal(reading.months, null, 'nothing picks one of two equal candidates');
+  assert.equal(reading.ambiguous, true);
+  assert.deepEqual(reading.choices.map(c => c.months), [24, 36]);
+  assert.equal(findContractPeriod(text), null);
+
+  const draft = buildTechnicalProposalDraft({
+    tender: { ...syntheticTender, rawTextExcerpt: text },
+    profile: confirmedProfile,
+    monthsConfirmed: true,
+    lines: [{ id: 'a', description: 'Monthly support', unit: '', basis: 'per_month', quantity: null, rate: 1000 }]
+  });
+  assert.equal(draft.budget.months, null);
+  assert.equal(draft.budget.total, null);
+  assert.deepEqual(draft.budget.periodChoices.map(c => c.months), [24, 36]);
+  assert.match(draft.budget.periodChoices[0].phrase, /24 months/);
+  assert.ok(draft.gaps.some(g => g.id === 'period-choice' && /24 months/.test(g.what) && /36 months/.test(g.what)));
+  const delivery = draft.sections.find(s => s.id === 'delivery-plan')!;
+  assert.match(delivery.body, /more than one/);
+  assert.match(delivery.body, /24 months/);
+  assert.match(delivery.body, /36 months/);
+  assert.doesNotMatch(delivery.body, /Contract period: 24 months/);
+
+  // The same period stated twice is not a choice.
+  const repeated = readContractPeriod('The contract period is 24 months. The contract period is 24 months.');
+  assert.equal(repeated.ambiguous, false);
+  assert.equal(repeated.months, 24);
+
+  // A period the bidder types settles it, and the choices go away.
+  const typed = buildTechnicalProposalDraft({
+    tender: { ...syntheticTender, rawTextExcerpt: text },
+    profile: confirmedProfile,
+    months: 36
+  });
+  assert.equal(typed.budget.months, 36);
+  assert.equal(typed.budget.periodChoices.length, 0);
+});
+
+test('no total is shown while a line is unpriced, and the subtotal says it is partial', () => {
+  const partial = computeBudget({
+    months: 6,
+    vat: 'excluded',
+    vatRate: 15,
+    lines: [
+      { id: 'a', description: 'Monthly support', unit: 'month', basis: 'per_month', quantity: null, rate: 2000 },
+      { id: 'b', description: 'Training', unit: 'each', basis: 'once', quantity: 2, rate: null }
+    ]
+  });
+  assert.equal(partial.subtotal, 12000);
+  assert.equal(partial.subtotalPartial, true);
+  assert.equal(partial.totalsComplete, false);
+  assert.equal(partial.vatAmount, null, 'VAT on a partial subtotal is withheld');
+  assert.equal(partial.total, null, 'an unpriced line withholds the total');
+  assert.match(partial.notes.join(' '), /subtotal is partial/i);
+
+  const complete = computeBudget({
+    months: 6,
+    vat: 'excluded',
+    vatRate: 15,
+    lines: [
+      { id: 'a', description: 'Monthly support', unit: 'month', basis: 'per_month', quantity: null, rate: 2000 },
+      { id: 'b', description: 'Training', unit: 'each', basis: 'once', quantity: 2, rate: 450 }
+    ]
+  });
+  assert.equal(complete.subtotal, 12900);
+  assert.equal(complete.subtotalPartial, false);
+  assert.equal(complete.totalsComplete, true);
+  assert.equal(complete.vatAmount, 1935);
+  assert.equal(complete.total, 14835);
+});
+
+test('exports withhold the total while a line is unpriced', () => {
+  const draft = buildTechnicalProposalDraft({
+    tender: syntheticTender,
+    profile: confirmedProfile,
+    months: 36,
+    vat: 'excluded',
+    vatRate: 15,
+    lines: [
+      { id: 'a', description: 'Monthly support', unit: '', basis: 'per_month', quantity: null, rate: 1500 },
+      { id: 'b', description: 'Delivery and installation', unit: '', basis: 'once', quantity: 3, rate: null }
+    ]
+  });
+  assert.equal(draft.budget.subtotal, 54000);
+  assert.equal(draft.budget.total, null);
+  assert.equal(draft.budget.vatAmount, null);
+
+  const text = buildProposalText(draft);
+  assert.match(text, /Subtotal \(PARTIAL - completed lines only\): R 54 000\.00 \(1 of 2 lines priced\)/);
+  assert.match(text, /Total: \[withheld - every line must have a price before a total is shown\]/);
+  assert.doesNotMatch(text, /Total including VAT: R/);
+  assert.doesNotMatch(text, /VAT at 15%: R/);
+  assert.ok(!/R 54 000\.00[^\n]*\n[^\n]*Total including VAT/.test(text));
+
+  const doc = buildProposalDoc(draft);
+  assert.match(doc, /Subtotal \(PARTIAL - completed lines only\):/);
+  assert.match(doc, /Total:<\/strong> \[withheld until every line has a price\]/);
+  assert.doesNotMatch(doc, /Total:<\/strong> R /);
+  assert.doesNotMatch(doc, /R 62 100\.00|R 71 415\.00/, 'no VAT or total figure is exported');
 });

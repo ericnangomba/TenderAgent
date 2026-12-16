@@ -121,6 +121,7 @@ export const TechnicalProposalModal: React.FC<TechnicalProposalModalProps> = ({ 
   if (!open) return null;
 
   const activeSection = draft.sections.find(s => s.id === tab);
+  const totalsWithheld = draft.budget.lines.length > 0 && !draft.budget.totalsComplete;
   const card = `rounded-lg border p-3 ${isDarkMode ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`;
   const label = `text-[10px] uppercase tracking-wide font-semibold ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`;
 
@@ -310,6 +311,38 @@ export const TechnicalProposalModal: React.FC<TechnicalProposalModalProps> = ({ 
                         : 'The document text did not state a period. Enter it from the tender.'}
                     </p>
                   )}
+                  {base.budget.periodChoices.length > 0 && (
+                    <div className={`mt-1.5 rounded-md border p-2 text-[10px] ${isDarkMode ? 'border-amber-800 bg-amber-950/30 text-amber-200' : 'border-amber-300 bg-amber-50 text-amber-900'}`} data-testid="months-choices">
+                      <div className="font-semibold">The document states more than one period</div>
+                      <div className="mt-0.5">It does not say which one is the contract period. Pick the one the tender means:</div>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {base.budget.periodChoices.map(c => (
+                          <button
+                            key={`${c.at}-${c.months}`}
+                            type="button"
+                            data-testid={`choose-months-${c.months}`}
+                            onClick={() => {
+                              monthsTouched.current = true;
+                              setMonthsFromTender(true);
+                              setMonthsValue(String(c.months));
+                              setMonthsConfirmed(true);
+                            }}
+                            className={`px-2 py-1 rounded border font-semibold ${isDarkMode ? 'border-amber-700 text-amber-200 hover:bg-amber-950' : 'border-amber-500 bg-white text-amber-900 hover:bg-amber-100'}`}
+                          >
+                            Use {c.months} months
+                          </button>
+                        ))}
+                      </div>
+                      <ul className="mt-1 space-y-0.5 italic">
+                        {base.budget.periodChoices.map(c => <li key={`${c.at}-${c.months}-phrase`}>"{c.phrase}"</li>)}
+                      </ul>
+                    </div>
+                  )}
+                  {base.budget.otherPeriods.length > 0 && (
+                    <p className={`text-[10px] mt-1 ${isDarkMode ? 'text-slate-500' : 'text-slate-500'}`} data-testid="other-periods">
+                      Not used as the contract period: {base.budget.otherPeriods.map(c => `${c.months} months (${c.kind.replace('_', ' ')})`).join(', ')}.
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className={label} htmlFor="proposal-vat">VAT</label>
@@ -394,9 +427,9 @@ export const TechnicalProposalModal: React.FC<TechnicalProposalModalProps> = ({ 
               </div>
 
               <div className={`${card} text-xs space-y-1`} data-testid="budget-totals">
-                <div className="flex justify-between"><span>Subtotal{draft.budget.incompleteLines ? ' (completed lines only)' : ''}</span><strong>{draft.budget.subtotal !== null ? money(draft.budget.subtotal) : 'Not totalled'}</strong></div>
-                <div className="flex justify-between"><span>{draft.budget.vat === 'included' ? 'VAT included' : 'VAT'}{draft.budget.vatRate !== null ? ` (${draft.budget.vatRate}%)` : ''}</span><strong>{draft.budget.vatAmount !== null ? money(draft.budget.vatAmount) : 'Not calculated'}</strong></div>
-                <div className="flex justify-between"><span>Total</span><strong>{draft.budget.total !== null ? money(draft.budget.total) : 'Not totalled'}</strong></div>
+                <div className="flex justify-between"><span>Subtotal{draft.budget.subtotalPartial ? ` (partial - ${draft.budget.completeLines} of ${draft.budget.lines.length} lines priced)` : ''}</span><strong>{draft.budget.subtotal !== null ? money(draft.budget.subtotal) : 'Not totalled'}</strong></div>
+                <div className="flex justify-between"><span>{draft.budget.vat === 'included' ? 'VAT included' : 'VAT'}{draft.budget.vatRate !== null ? ` (${draft.budget.vatRate}%)` : ''}</span><strong>{draft.budget.vatAmount !== null ? money(draft.budget.vatAmount) : totalsWithheld ? 'Withheld' : 'Not calculated'}</strong></div>
+                <div className="flex justify-between" data-testid="budget-total"><span>Total</span><strong>{draft.budget.total !== null ? money(draft.budget.total) : totalsWithheld ? 'Withheld until every line has a price' : 'Not totalled'}</strong></div>
                 <ul className={`list-disc pl-4 pt-1 text-[10px] ${isDarkMode ? 'text-slate-400' : 'text-slate-500'}`}>{draft.budget.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>
               </div>
             </div>
