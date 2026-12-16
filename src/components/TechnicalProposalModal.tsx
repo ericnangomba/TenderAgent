@@ -308,7 +308,9 @@ export const TechnicalProposalModal: React.FC<TechnicalProposalModalProps> = ({ 
                     <p className={`text-[10px] mt-1 ${isDarkMode ? 'text-slate-500' : 'text-slate-500'}`}>
                       {monthsValue
                         ? (monthsFromTender ? 'Confirmed from the document. Change it if the tender says otherwise.' : 'Entered by you. Check it against the tender document.')
-                        : 'The document text did not state a period. Enter it from the tender.'}
+                        : base.budget.periodChoices.length
+                          ? 'The document states more than one period. Choose the one the tender means below.'
+                          : 'The document text did not state a period. Enter it from the tender.'}
                     </p>
                   )}
                   {base.budget.periodChoices.length > 0 && (

@@ -334,6 +334,7 @@ test('two competing contract periods are surfaced for the bidder, not silently p
   assert.equal(draft.budget.months, null);
   assert.equal(draft.budget.total, null);
   assert.deepEqual(draft.budget.periodChoices.map(c => c.months), [24, 36]);
+  assert.match(String(draft.budget.lines[0].problem), /Choose the contract period/);
   assert.match(draft.budget.periodChoices[0].phrase, /24 months/);
   assert.ok(draft.gaps.some(g => g.id === 'period-choice' && /24 months/.test(g.what) && /36 months/.test(g.what)));
   const delivery = draft.sections.find(s => s.id === 'delivery-plan')!;

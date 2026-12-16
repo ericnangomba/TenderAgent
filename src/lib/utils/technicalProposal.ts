@@ -405,7 +405,9 @@ export function computeBudget(input: {
       quantityUsed = months;
       if (months === null) problem = monthsProvisional
         ? 'Confirm the contract period before this monthly line can be totalled.'
-        : 'The contract period is not set, so this monthly line cannot be totalled.';
+        : periodChoices.length
+          ? 'Choose the contract period from the ones the document states before this monthly line can be totalled.'
+          : 'The contract period is not set, so this monthly line cannot be totalled.';
     } else {
       quantityUsed = quantity;
       if (quantity === null) problem = 'Enter the quantity for this line.';
