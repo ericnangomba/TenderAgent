@@ -1,3 +1,4 @@
+import { preserveCidbEvidence } from '../utils/cidbGradeText';
 import { detectCidbGrade, detectPointsSystem } from '../utils/extraRequirements';
 import { DOCUMENT_REDACTION_NOTICE } from '../utils/privacyCopy';
 import * as Sentry from '@sentry/node';
@@ -538,6 +539,9 @@ export async function executeRfpPipeline({
     addTrace(`[Sentry Trace] Error in LLM Extraction: ${error.message}`);
     throw error;
   }
+
+  const sourceCidb = detectCidbGrade(sanitizedText);
+  extractedData.cidbGrading = preserveCidbEvidence(sourceCidb, extractedData.cidbGrading);
 
   // Statutory Compliance Check Step
   const complianceSpan = createSpan('South African Regulatory Checklist Evaluation', 'compliance.evaluate', 'Validating CSD, SARS, B-BBEE, CIDB, COIDA');

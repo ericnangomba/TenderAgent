@@ -1,3 +1,5 @@
+import { cidbCandidateText, cidbTokens } from './cidbGradeText';
+
 /**
  * Reads what a tender's own text says about points system, CIDB grade and a
  * few common requirements, each with the verbatim passage and page it came
@@ -34,19 +36,14 @@ export function detectPointsSystem(text: string): { system: PointsSystem | null;
   return { system: null, basis: null };
 }
 
-const CIDB_CLASS = 'CE|GB|EB|ME|EP|SQ|SH|SK|SF|SO';
-
-/** A CIDB grade like "6CE" or "3 EB", only when it sits next to CIDB wording. Never "2ND" or "8GB". */
+/** Keep all nearby candidates from the tender's grading wording. */
 export function detectCidbGrade(text: string): string | null {
   const src = text || '';
-  const re = new RegExp(`\\b([1-9])\\s?(${CIDB_CLASS})\\b(\\s*PE)?`, 'g');
-  for (const m of src.matchAll(re)) {
-    const near = src.slice(Math.max(0, m.index! - 300), m.index! + 300);
-    if (/CIDB|contractor\s+grading|construction\s+industry\s+development/i.test(near)) {
-      return `${m[1]}${m[2]}${m[3] ? ' PE' : ''}`;
-    }
-  }
-  return null;
+  const tokens = cidbTokens(src).filter(token => {
+    const at = token.index!;
+    return /CIDB|contractor\s+grading|construction\s+industry\s+development/i.test(src.slice(Math.max(0, at - 300), at + 300));
+  });
+  return cidbCandidateText(src, tokens) ?? null;
 }
 
 export interface ExtraRequirement {

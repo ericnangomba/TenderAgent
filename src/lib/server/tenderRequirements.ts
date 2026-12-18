@@ -21,6 +21,8 @@
  *   still has one (written before readings were scoped) is ignored on read, so
  *   an older row cannot leak into anyone's verdict.
  */
+import { preserveCidbEvidence } from '../utils/cidbGradeText';
+import { detectCidbGrade } from '../utils/extraRequirements';
 import type { TenderArchiveStore } from './tenderArchive';
 
 export interface StoredRequirements {
@@ -131,14 +133,18 @@ export function tenderForTenant(tender: any, tenantId?: string | null): any {
         return clean;
       })()
     : rest;
+  const excerpt = typeof rest.rawTextExcerpt === 'string' ? rest.rawTextExcerpt : '';
+  const publicGrade = preserveCidbEvidence(detectCidbGrade(excerpt), publicPart.cidbGradingRequired);
+  const publicView = publicGrade ? { ...publicPart, cidbGradingRequired: publicGrade } : publicPart;
   const mine = requirementsForTenant(tender, tenantId);
   if (!mine) {
-    return rest.requirementsReadAt ? { ...publicPart, requirementsKnown: false } : publicPart;
+    return rest.requirementsReadAt ? { ...publicView, requirementsKnown: false } : publicView;
   }
+  const grade = preserveCidbEvidence(publicGrade, mine.cidbGradingRequired);
   return {
-    ...publicPart,
+    ...publicView,
     extractedComplianceChecklist: mine.extractedComplianceChecklist,
-    ...(mine.cidbGradingRequired ? { cidbGradingRequired: mine.cidbGradingRequired } : {}),
+    ...(grade ? { cidbGradingRequired: grade } : {}),
     requirementsReadAt: mine.requirementsReadAt,
     requirementsKnown: true,
   };

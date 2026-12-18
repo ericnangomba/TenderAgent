@@ -12,6 +12,8 @@
  * profile has on file - never as a bare score.
  */
 
+import { cidbGradingLogic, cidbTokens } from '../utils/cidbGradeText';
+
 export interface ShortlistTender {
   title?: string;
   referenceNumber?: string;
@@ -112,7 +114,6 @@ function sastDayNumber(d: Date): number {
  * EB/EP electrical building and infrastructure, and the specialist SA-SQ
  * classes. Each class is its own register.
  */
-const CIDB_TOKEN_SOURCE = '\\b([1-9])\\s?(CE|EE|GB|ME|EB|EP|S[A-Q])(\\s?PE)?\\b';
 
 export interface CidbGrading {
   /** 1 to 9. Nine is the highest grade and carries the highest tender value limit. */
@@ -127,8 +128,8 @@ export interface CidbGrading {
 export function parseCidbGradings(value: string | undefined): CidbGrading[] {
   if (!value) return [];
   const out: CidbGrading[] = [];
-  for (const m of value.matchAll(new RegExp(CIDB_TOKEN_SOURCE, 'gi'))) {
-    out.push({ grade: Number(m[1]), className: m[2].toUpperCase(), pe: Boolean(m[3]) });
+  for (const m of cidbTokens(value)) {
+    out.push({ grade: Number(m[1]), className: m[2].toUpperCase(), pe: /PE$/i.test(m[0]) });
   }
   return out;
 }
@@ -171,10 +172,13 @@ function clearsOnlyOnPeUplift(need: CidbGrading[], have: CidbGrading[]): boolean
  */
 export function cidbQualifies(required: string | undefined, held: string | undefined): boolean {
   const need = parseCidbGradings(required);
-  if (need.length === 0) return true; // nothing parseable = no bar to check
+  if (need.length === 0) return !required?.trim(); // unreadable grading is not a pass
   const have = parseCidbGradings(held);
   if (have.length === 0) return false;
-  return need.some(req => have.some(h => h.className === req.className && meetsGrade(h, req)));
+  const logic = cidbGradingLogic(required!);
+  if (logic === 'review') return false;
+  const matches = (req: CidbGrading) => have.some(h => h.className === req.className && meetsGrade(h, req));
+  return logic === 'all' ? need.every(matches) : need.some(matches);
 }
 
 /** Why the held grading does not clear the requirement, in plain words. */
@@ -183,6 +187,10 @@ function cidbGap(required: string, held: string): string {
   const have = parseCidbGradings(held);
   if (have.length === 0) {
     return `Tender requires CIDB ${required}; "${held}" is not a readable CIDB grading (one digit and two letters, e.g. 6CE).`;
+  }
+  if (cidbGradingLogic(required) === 'all') {
+    const missing = need.filter(req => !have.some(h => h.className === req.className && meetsGrade(h, req)));
+    return `Tender requires every listed CIDB grading; profile still needs ${missing.map(req => req.grade + req.className).join(', ')}.`;
   }
   const sameClass = need.some(r => have.some(h => h.className === r.className));
   if (!sameClass) {
@@ -271,6 +279,8 @@ export function rankTenderAgainstProfile(
       // A stated grading we cannot read is NOT "no requirement": it must never
       // pass. Nothing here claims it is met; a person has to read the document.
       review.push(`The tender states a CIDB grading ("${tender.cidbGradingRequired}") that is not a readable class and grade: check the tender document.`);
+    } else if (cidbGradingLogic(tender.cidbGradingRequired) === 'review') {
+      review.push('CIDB: Check the official tender pack to confirm which grades are mandatory together and which are alternatives.');
     } else if (cidbQualifies(tender.cidbGradingRequired, held)) {
       if (clearsOnlyOnPeUplift(need, have)) {
         // State the two gradings and leave the decision open. The app does not

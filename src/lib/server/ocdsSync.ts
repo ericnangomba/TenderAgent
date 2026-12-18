@@ -7,6 +7,7 @@
  * the UI says so. A failed pull keeps the previous records and records the
  * error; it never fills the feed with placeholders.
  */
+import { cidbCandidateText } from '../utils/cidbGradeText';
 import { sanitizeReadings } from './tenderRequirements';
 
 export const OCDS_BASE = 'https://ocds-api.etenders.gov.za/api/OCDSReleases';
@@ -33,10 +34,9 @@ function clean(text: unknown): string {
   return typeof text === 'string' ? text.replace(/\s+/g, ' ').trim() : '';
 }
 
-/** First CIDB grade token like "7CE", "6GB PE" or "1ME" in free text. */
+/** Keep the grading terms together when mapping an official feed record. */
 export function findCidbGrade(text: string): string | undefined {
-  const m = text.match(/\b([1-9])\s?(CE|GB|ME|EP|SQ|SH|SO|EB)\b/i);
-  return m ? `${m[1]}${m[2].toUpperCase()}` : undefined;
+  return cidbCandidateText(text);
 }
 
 /**
