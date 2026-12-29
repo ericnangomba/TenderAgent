@@ -46,7 +46,12 @@ test('the full pipeline on the Ekurhuleni catering tender: 80/20, no CIDB, no in
   assert.equal(r.record.evaluationCriteria.preferencePointsSystem, '80/20');
   assert.ok(!r.record.cidbGradingRequired);
   const c = r.record.extractedComplianceChecklist;
-  assert.equal(c.csdRequired && c.sarsPinRequired && c.bbbeeRequired && c.coidaRequired, true);
+  assert.equal(c.sarsPinRequired&&c.coidaRequired,true);
+  // This public fixture's CSD wording includes a conditional alternative,
+  // and its B-BBEE evidence includes specific-goals/preference claims.
+  // They must not be silently promoted to blanket mandatory flags.
+  assert.ok(r.record.complianceReliability.requirements.some((x:any)=>x.key==='csd'&&x.effect==='conditional')||r.record.complianceReliability.unknowns.length>0);
+  assert.equal(r.record.complianceReliability.requiresManualReview,true);
 });
 
 test('the full pipeline on the ACSA works tender keeps its real CIDB grade', async () => {

@@ -362,7 +362,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
   };
   const extras: import('../lib/utils/extraRequirements').ExtraRequirement[] = extractedData ? (extractedData.extraRequirements ?? findExtraRequirements(extractedData.rawTextExcerpt || '')) : [];
   const isCsdOk = Boolean(userProfile.csdNumber);
-  const isSarsOk = Boolean(userProfile.taxComplianceStatusPin);
+  const isSarsOk = Boolean(userProfile.taxComplianceStatusPin) && !userProfile.taxComplianceStatusPinUnavailable;
   const isBbbeeOk = Boolean(userProfile.bbbeeLevel >= 1 && userProfile.bbbeeLevel <= 4);
   const isCoidaOk = userProfile.coidaGoodStandingValid;
   const isCidbOk = !extractedData?.cidbGradingRequired || Boolean(userProfile.cidbGrading);
@@ -948,6 +948,20 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
                 )}
               </div>
 
+              {extractedData.complianceReliability && (() => {
+                const reliability=extractedData.complianceReliability;
+                const effectLabel: Record<string,string>={mandatory:'Mandatory wording',preference_points:'Preference points',technical_threshold:'Technical threshold',conditional:'Conditional',optional:'Optional / not required',unclear:'Unclear - inspect source'};
+                const groups=['mandatory','technical_threshold','conditional','preference_points','optional','unclear'];
+                return <section data-testid="compliance-reliability" className={`border rounded-lg p-5 lg:col-span-2 ${isDarkMode?'bg-slate-900 border-slate-800 text-slate-200':'bg-white border-slate-200 text-slate-800'}`}>
+                  <h4 className="font-semibold text-sm">Source evidence and requirement effects</h4>
+                  <p className="text-xs mt-2">Scanned all supplied text independently of the model excerpt. {reliability.coverage.readableMarkedPages} of {reliability.coverage.markedPages || 'unknown'} marked pages have readable text. The complete official pack and bidder evidence are not verified.</p>
+                  <ul className="text-xs text-amber-700 dark:text-amber-400 list-disc pl-5 my-3">{reliability.unknowns.map((reason:string,i:number)=><li key={i}>{reason}</li>)}</ul>
+                  {reliability.coverage.documentCoverage&&<details className="text-xs my-2"><summary className="cursor-pointer">Coverage by document</summary>{reliability.coverage.documentCoverage.map(d=><p key={d.documentId}>{d.documentId}: {d.readablePages}/{d.markedPages} readable pages; {d.candidateCount} distinct candidates; {d.omittedCount} omitted</p>)}</details>}
+                  <p className="text-xs font-semibold my-2">Technical threshold: {reliability.technicalThresholdStatus==='not_applicable'?'Explicitly not applicable in supplied source':reliability.technicalThresholdPercentage===null?'Not confirmed':reliability.technicalThresholdPercentage+'%'}</p>
+                  {groups.map(effect=>{const rows=reliability.requirements.filter((r:any)=>r.effect===effect);return rows.length>0&&<details key={effect} className="border-t py-2" open={effect==='mandatory'||effect==='technical_threshold'}><summary className="text-sm font-semibold cursor-pointer">{effectLabel[effect]} ({rows.length})</summary><div className="max-h-96 overflow-y-auto"><ul className="text-xs space-y-2 mt-2">{rows.map((r:any,i:number)=><li key={i} className="border-l-2 border-emerald-500 pl-3"><blockquote>{r.quote}</blockquote>{r.contextQuote&&<p className="text-[11px] mt-1">Section wording: {r.contextQuote}</p>}<p className="text-[11px] text-slate-500">{r.documentId||'Supplied document'} · {r.page?'Page '+r.page:'Page unavailable — not confirmed'}{r.explicitDisqualification?' · Explicit disqualification wording':''}</p></li>)}</ul></div></details>})}
+                  <p className="text-xs mt-3">The sections below are draft candidates, not a confirmed returnables list. Always inspect the original documents and the issuer's latest instructions.</p>
+                </section>;
+              })()}
               {/* Right: Allocation Evaluation Point Splits & SME Compliance Status */}
               <div className="space-y-4">
 
@@ -989,7 +1003,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
                   }`}>
                   <div className="flex items-center justify-between mb-2">
                     <h4 className={`font-semibold text-xs uppercase tracking-wider ${isDarkMode ? 'text-white' : 'text-slate-900'}`}>
-                      Bidder Profile Readiness Check
+                      Bidder Profile Match (not verified)
                     </h4>
                     <span className="text-[11px] text-slate-500">{userProfile.companyName}</span>
                   </div>
@@ -997,22 +1011,22 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
                   <div className="grid grid-cols-2 gap-2 text-[11px] mb-3">
                     <div className={`flex items-center gap-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
                       {!listed?.csd ? <MinusCircle className="w-3.5 h-3.5 text-slate-400" /> : isCsdOk ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> : <AlertCircle className="w-3.5 h-3.5 text-rose-500" />}
-                      <span>CSD: {!listed?.csd ? 'Not listed by this tender' : userProfile.csdNumber || 'Missing for a listed requirement'}</span>
+                      <span>CSD: {!listed?.csd ? 'No explicit obligation detected' : userProfile.csdNumber || 'Missing for a listed requirement'}</span>
                     </div>
 
                     <div className={`flex items-center gap-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
                       {!listed?.sars ? <MinusCircle className="w-3.5 h-3.5 text-slate-400" /> : isSarsOk ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> : <AlertCircle className="w-3.5 h-3.5 text-rose-500" />}
-                      <span>SARS PIN: {!listed?.sars ? 'Not listed by this tender' : userProfile.taxComplianceStatusPin ? 'On file' : 'Missing for a listed requirement'}</span>
+                      <span>SARS PIN: {!listed?.sars ? 'No explicit obligation detected' : userProfile.taxComplianceStatusPinUnavailable ? 'Saved PIN cannot be verified' : userProfile.taxComplianceStatusPin ? 'On file, validity unverified' : 'Missing for a listed requirement'}</span>
                     </div>
 
                     <div className={`flex items-center gap-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
                       {!listed?.bbbee ? <MinusCircle className="w-3.5 h-3.5 text-slate-400" /> : isBbbeeOk ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> : <AlertCircle className="w-3.5 h-3.5 text-amber-500" />}
-                      <span>B-BBEE: {!listed?.bbbee ? 'Not listed by this tender' : userProfile.bbbeeLevel >= 1 ? `Level ${userProfile.bbbeeLevel} (${userProfile.bbbeeType})` : 'Not set in your profile'}</span>
+                      <span>B-BBEE: {!listed?.bbbee ? 'No explicit obligation detected' : userProfile.bbbeeLevel >= 1 ? `Level ${userProfile.bbbeeLevel} (${userProfile.bbbeeType})` : 'Not set in your profile'}</span>
                     </div>
 
                     <div className={`flex items-center gap-1.5 ${isDarkMode ? 'text-slate-300' : 'text-slate-700'}`}>
                       {!listed?.cidb ? <MinusCircle className="w-3.5 h-3.5 text-slate-400" /> : isCidbOk ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> : <AlertCircle className="w-3.5 h-3.5 text-amber-500" />}
-                      <span>CIDB: {!listed?.cidb ? 'Not listed by this tender' : userProfile.cidbGrading || 'Missing for a listed requirement'}</span>
+                      <span>CIDB: {!listed?.cidb ? 'No explicit obligation detected' : userProfile.cidbGrading || 'Missing for a listed requirement'}</span>
                     </div>
                   </div>
 
@@ -1022,7 +1036,7 @@ export const RfpAnalyzer: React.FC<RfpAnalyzerProps> = ({
                     <span className="font-semibold text-emerald-600">
                       {listed && ((listed.csd && !isCsdOk) || (listed.sars && !isSarsOk) || (listed.cidb && !isCidbOk))
                         ? <span className="text-rose-500">A listed requirement is missing from your profile</span>
-                        : 'Nothing listed is missing - confirm the tender\u2019s returnables list'}
+                        : 'Profile fields on file - not verified against the full tender pack'}
                     </span>
                   </div>
                 </div>

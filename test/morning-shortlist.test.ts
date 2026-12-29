@@ -85,13 +85,13 @@ test('the shortlist never clears a requirement in the wrong class, and takes a h
   assert.ok(wrongClass.gaps.some(g => g.includes('different class of works')), 'a 9GB must not clear a 7CE tender, and the class mismatch is named');
 
   const [higherGrade] = buildMorningShortlist([needs7CE], { ...FULL_PROFILE, cidbGrading: '8CE' }, NOW);
-  assert.equal(higherGrade.verdict, 'ready', 'an 8CE must clear a 7CE tender');
+  assert.equal(higherGrade.verdict, 'close', 'a mathematical grade match remains unverified');
   assert.ok(higherGrade.met.some(m => m.includes('8CE') && m.includes('7CE')));
 });
 
-test('full profile ranks ready with evidence for every met requirement', () => {
+test('full profile matches on-file fields but stays manual review', () => {
   const [item] = buildMorningShortlist([tender()], FULL_PROFILE, NOW);
-  assert.equal(item.verdict, 'ready');
+  assert.equal(item.verdict, 'close');
   assert.equal(item.gapCount, 0);
   assert.equal(item.daysToClose, 15);
   assert.ok(item.met.some(m => m.includes('CSD')));
@@ -108,7 +108,7 @@ test('gaps are evidence: what the tender asks vs what the profile holds', () => 
   assert.ok(item.score >= 0 && item.score <= 1);
 });
 
-test('one gap is close; saved-but-undecryptable PIN still counts as on file', () => {
+test('one gap is close; saved-but-undecryptable PIN requires verification', () => {
   const profile = { ...FULL_PROFILE, taxComplianceStatusPin: '', taxComplianceStatusPinUnavailable: true, csdNumber: '' };
   const [item] = buildMorningShortlist([tender()], profile, NOW);
   assert.equal(item.verdict, 'close');
@@ -198,7 +198,7 @@ test('GET /api/shortlist ranks the tenant-visible feed against the saved profile
     r = await fetch(`${t.baseUrl}/api/shortlist`, { headers: { cookie: a.cookie } });
     body = await r.json();
     const profiled = body.items.find((i: any) => i.referenceNumber === 'TEST/OPEN');
-    assert.equal(profiled.verdict, 'ready');
+    assert.equal(profiled.verdict, 'close');
     assert.equal(profiled.gapCount, 0);
     assert.ok(body.generatedAt, 'response stamps when the ranking was computed');
   } finally {

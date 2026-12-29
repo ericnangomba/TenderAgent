@@ -28,6 +28,7 @@ import type { TenderArchiveStore } from './tenderArchive';
 export interface StoredRequirements {
   extractedComplianceChecklist: Record<string, any>;
   cidbGradingRequired?: string;
+  requirementsReviewRequired?: boolean;
   /** When this reading was made (ISO 8601). */
   requirementsReadAt: string;
 }
@@ -53,12 +54,13 @@ export function requirementsFromRecord(record: any, readAt: Date): StoredRequire
   if (!checklist || typeof checklist !== 'object' || Array.isArray(checklist)) return null;
   const asked = REQUIRED_FLAGS.some((flag) => checklist[flag] === true)
     || (Array.isArray(checklist.additionalDocuments) && checklist.additionalDocuments.length > 0);
-  if (!asked) return null;
+  if (!asked && !record.complianceReliability) return null;
   const cidb = typeof record?.cidbGradingRequired === 'string' ? record.cidbGradingRequired.trim() : '';
   return {
-    extractedComplianceChecklist: checklist,
+    extractedComplianceChecklist: record.complianceReliability ? {...checklist,additionalDocuments: record.complianceReliability.requirements.filter((r:any)=>r.effect==='mandatory'&& !['csd','sars','bbbee','coida','cidb','briefing','subcontracting'].includes(r.key)).map((r:any)=>String(r.key)).filter((x:string,i:number,a:string[])=>a.indexOf(x)===i)} : checklist,
     ...(cidb ? { cidbGradingRequired: cidb } : {}),
     requirementsReadAt: readAt.toISOString(),
+    ...(record.complianceReliability ? {requirementsReviewRequired:true} : {}),
   };
 }
 
@@ -74,6 +76,7 @@ function usableReading(entry: any): StoredRequirements | null {
     extractedComplianceChecklist: checklist,
     ...(cidb ? { cidbGradingRequired: cidb } : {}),
     requirementsReadAt: readAt,
+    ...(entry.requirementsReviewRequired===true?{requirementsReviewRequired:true}:{}),
   };
 }
 
@@ -129,7 +132,7 @@ export function tenderForTenant(tender: any, tenantId?: string | null): any {
   // carries no read time and is left alone.
   const publicPart = typeof rest.requirementsReadAt === 'string'
     ? (() => {
-        const { extractedComplianceChecklist: _c, requirementsReadAt: _r, requirementsKnown: _k, ...clean } = rest;
+        const { extractedComplianceChecklist: _c, requirementsReadAt: _r, requirementsKnown: _k, requirementsReviewRequired: _review, complianceReliability: _reliability, ...clean } = rest;
         return clean;
       })()
     : rest;
@@ -147,6 +150,7 @@ export function tenderForTenant(tender: any, tenantId?: string | null): any {
     ...(grade ? { cidbGradingRequired: grade } : {}),
     requirementsReadAt: mine.requirementsReadAt,
     requirementsKnown: true,
+    ...(mine.requirementsReviewRequired?{requirementsReviewRequired:true}:{}),
   };
 }
 

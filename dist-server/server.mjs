@@ -259,6 +259,315 @@ import path2 from "path";
 import { fileURLToPath } from "url";
 import dotenv from "dotenv";
 
+// src/lib/utils/complianceReliability.ts
+var normalize = (s) => s.replace(/\s+/g, " ").trim();
+function splitTenderPages(text) {
+  const pages = [];
+  let lines2 = [], documentId;
+  const flushUnmarked = () => {
+    if (lines2.some((x) => x.trim())) pages.push({ text: lines2.join("\n").trim(), documentId });
+    lines2 = [];
+  };
+  for (const line of (text || "").split(/\r?\n/)) {
+    const doc = /^\s*---\s+(.{1,160}?)\s+---\s*$/.exec(line);
+    if (doc) {
+      flushUnmarked();
+      documentId = doc[1];
+      continue;
+    }
+    const marker = /^\s*--\s*(\d+)\s+of\s+(\d+)\s*--\s*$/.exec(line);
+    if (marker) {
+      const page2 = Number(marker[1]), total = Number(marker[2]);
+      pages.push({ text: lines2.join("\n").trim(), ...page2 > 0 && total >= page2 && total <= 1e4 ? { page: page2, total } : {}, documentId });
+      lines2 = [];
+      continue;
+    }
+    lines2.push(line);
+  }
+  flushUnmarked();
+  return pages;
+}
+var KNOWN = [
+  ["csd", /\bCSD\b|central supplier database|\bMAAA\d+/i],
+  ["sars", /\bSARS\b|\bTCS\s*PIN\b|tax compliance status|tax clearance/i],
+  ["bbbee", /\bB-?B{2}EE\b|broad[- ]based black economic|sworn affidavit/i],
+  ["coida", /\bCOIDA\b|compensation (?:commissioner|fund)|letter of good standing|\bFEM\b/i],
+  ["cidb", /\bCIDB\b|contractor grading|construction industry development board/i],
+  ["briefing", /\b(?:site\s+)?briefing\b|site meeting|clarification meeting/i],
+  ["subcontracting", /sub[- ]?contract(?:ing|ors?)/i],
+  ["municipal", /municipal (?:utility|rates|services) accounts?|rates and taxes/i],
+  ["bank", /bank (?:letter|details|confirmation|statement)|credit rating/i],
+  ["insurance", /\binsurance\b|public liability|indemnity/i],
+  ["jv", /joint venture|\bJV agreement\b|consortium agreement/i],
+  ["experience", /reference letters?|completion certificates?|proof of (?:similar )?experience|track record/i],
+  ["personnel", /\bCVs?\b|curricul[au]m vitae|qualifications?|key personnel/i],
+  ["methodology", /methodology|technical proposal|work programme/i],
+  ["safety", /safety (?:plan|file|certificate)|\bOHS\b|health and safety/i],
+  ["cipc", /\bCIPC\b|company registration (?:certificate|documents)/i],
+  ["identity", /identity documents|certified (?:copies? of )?(?:ID|identity)/i],
+  ["validity", /\b(?:bid|tender|offer) validity\b|\b(?:bid|tender|offer)\b.{0,80}\bremain valid\b/i]
+];
+var DIRECTIVE = /\b(?:must|shall|required|mandatory|compulsory|non[- ]submission|failure to|disqualif\w*|not be considered|not be accepted)\b/i;
+var ACTION = /\b(?:submit|attach|provide|supply|include|complete|sign|return|hold|accompany|attend|deliver|present|demonstrate)\b/i;
+var BID = /\b(?:bidders?|tenderers?|bids?|tenders?|submission|returnables?|at closing|with the offer)\b/i;
+var NEGATED = /\b(?:not\s+(?:be\s+)?(?:required|compulsory|mandatory|necessary|applicable)|no\s+(?:requirement|need)\s+(?:to|for)|(?:requirement|condition)\s+(?:is|has been)\s+(?:withdrawn|removed)|(?:optional|voluntary))\b/i;
+var DEFINITION = /\b(?:means|is defined as|stands for|definition of)\b/i;
+var CONDITIONAL = /\b(?:if|where|when|in the case of|as applicable|if applicable|provided that|subject to|only if|where applicable)\b/i;
+var ALTERNATIVE = /\b(?:either|or alternatively|or other acceptable|and\/or)\b/i;
+var PREFERENCE = /\b(?:preference points?|specific goals?|points? (?:claim|awarded|allocated|for)|claim (?:the )?points?)\b/i;
+var THRESHOLD_CONTEXT = /\b(?:functionality|technical (?:evaluation|score|threshold|points|assessment)|quality (?:threshold|score))\b/i;
+var MINIMUM = /\b(?:minimum|threshold|at least|to proceed|qualif\w*|pass mark)\b/i;
+var DISQUALIFY = /\b(?:will (?:be |result in )?disqualif\w*|shall (?:be |result in )?disqualif\w*|non[- ]submission.{0,35}(?:disqualif|non[- ]responsive)|failure.{0,65}(?:disqualif|non[- ]responsive)|will not be (?:accepted|considered))\b/i;
+var ADDENDUM = /(?:^|\n)\s*(?:addendum|corrigendum)\s+(?:no\.?\s*)?\d+\b|\b(?:addendum|corrigendum)\s+(?:hereby|has been|is hereby)\s+(?:issued|amended|withdrawn|revised|superseded)\b/i;
+var AMENDED = /\b(?:withdrawn|supersed\w*|replac\w*|revis\w*)\b/i;
+var CANCEL = /(?:^|\n)\s*(?:notice of cancellation|cancellation notice|tender cancellation)\b|\b(?:this |the )?(?:tender|bid) (?:has been|is|was) cancelled\b/i;
+var POINTSYS = /\b(80\s*\/\s*20|90\s*\/\s*10)\b/;
+var MAX_CANDIDATES = 3e3;
+var NO_FUNCTIONALITY = /\b(?:functionality|technical evaluation)\b.{0,70}\b(?:not applicable|will not be (?:evaluated|assessed|scored)|not required|not evaluated|does not apply)\b|\bno (?:functionality|technical) evaluation\b/i;
+var NO_DISQUALIFICATION = /\b(?:not (?:be |lead to |result in |for )?disqualif\w*|not (?:be |rendered )?non[- ]responsive|not a disqualification)\b/i;
+var BLOCK_HEADING = /\b(?:mandatory|compulsory|required|non[- ]responsive|disqualif\w*)\b.{0,100}\b(?:returnables?|documents?|forms?|submission requirements?|criteria)\b|\b(?:returnable documents?|submission requirements?|documents?|forms?)\b.{0,100}\b(?:mandatory|compulsory|required|non[- ]responsive|disqualif\w*)\b/i;
+var ROW_START = /^(?:[•●▪–-]\s+|(?:\d+(?:\.\d+)*[.)]?|[a-z][.)]|[ivx]+[.)])\s+|(?:SBD|MBD)\s*\d)/i;
+var ROW_STOP = /^(?:page\s+\d|section\s+\d|part\s+[A-Z]|schedule\s+[A-Z]|evaluation criteria|preference points|specific goals|scope of work|terms and conditions|contract data|pricing schedule)\b/i;
+function structuredSegments(text) {
+  const lines2 = text.split(/\r?\n/).map((x) => x.trim());
+  const out = [];
+  let context;
+  let row = [];
+  let rows = 0;
+  const flush = () => {
+    const quote = normalize(row.join(" "));
+    if (quote.length >= 12 && context && quote.length <= 1200) out.push({ quote, context });
+    row = [];
+  };
+  for (let i = 0; i < lines2.length; i++) {
+    const line = lines2[i];
+    if (!line) {
+      flush();
+      continue;
+    }
+    const pair = normalize(line + " " + (lines2[i + 1] || ""));
+    if (BLOCK_HEADING.test(line) && line.length < 450 && !NO_DISQUALIFICATION.test(line) && (/[:;]$/.test(line) || !ACTION.test(line) && line.length < 115)) {
+      flush();
+      context = normalize(line);
+      rows = 0;
+      continue;
+    }
+    if (line.length < 160 && lines2[i + 1] && BLOCK_HEADING.test(pair) && !NO_DISQUALIFICATION.test(pair) && /[:.]$/.test(lines2[i + 1])) {
+      flush();
+      context = pair;
+      rows = 0;
+      i++;
+      continue;
+    }
+    if (!context) continue;
+    if (ROW_STOP.test(line) || rows >= 50 || line.length > 1200 || /^(?:note|instructions?)\s*[:.]/i.test(line)) {
+      flush();
+      context = void 0;
+      continue;
+    }
+    if (/^(?:item|no\.?|description|document|requirement|yes|no|attached|compliance)\s*(?:\||\s{2,}|$)/i.test(line)) continue;
+    if (ROW_START.test(line) || KNOWN.some(([, re]) => re.test(line)) || /^(?:signed|completed|certified|copy|proof|valid|original|completed and signed)\b/i.test(line)) {
+      flush();
+      row = [line];
+      rows++;
+      continue;
+    }
+    if (row.length && row.join(" ").length + line.length <= 1200 && !DIRECTIVE.test(line)) {
+      row.push(line);
+      continue;
+    }
+    if (!row.length && line.length >= 15 && !/[.!?]$/.test(line) && !DIRECTIVE.test(line)) {
+      row = [line];
+      rows++;
+      continue;
+    }
+    flush();
+    context = void 0;
+  }
+  flush();
+  return out;
+}
+function thresholdValue(s) {
+  if (!THRESHOLD_CONTEXT.test(s) || !MINIMUM.test(s) || NEGATED.test(s) || AMENDED.test(s)) return null;
+  const matches = [...s.matchAll(/\b(\d{1,3}(?:\.\d+)?)\s*(?:%|percent(?:age)?\b)/gi)].map((m) => Number(m[1]));
+  const fractions = [...s.matchAll(/\b(\d{1,3}(?:\.\d+)?)\s*(?:points?\s*)?(?:out of|of|\/)\s*(\d{1,3}(?:\.\d+)?)\s*(?:points?|marks?)?\b/gi)].filter((m) => Number(m[2]) > 0).map((m) => 100 * Number(m[1]) / Number(m[2]));
+  const numbers = [.../* @__PURE__ */ new Set([...matches, ...fractions])].filter((v) => v >= 0 && v <= 100);
+  return numbers.length === 1 ? numbers[0] : null;
+}
+function segments(text) {
+  const lines2 = text.split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
+  const joined = [];
+  for (const line of lines2) {
+    const prev = joined.at(-1);
+    if (prev && !/[.!?;:]$/.test(prev) && /^(?:and |or |with |for |of |the |a |an |as |within |which |to |by |must |shall |is |are |be |will |may |not |at |on )/i.test(line) && prev.length + line.length <= 1e3 && !/^\d+[.)]\s/.test(line)) joined[joined.length - 1] = prev + "\n" + line;
+    else joined.push(line);
+  }
+  return joined.flatMap((s) => s.split(/(?<=[.!?;])\s+(?=[A-Z(\d])/)).map(normalize).filter((s) => s.length >= 10);
+}
+function keysFor(s) {
+  const out = KNOWN.filter(([, re]) => re.test(s)).map(([key]) => key);
+  for (const m of s.matchAll(/\b(SBD|MBD)\s*(\d(?:\.\d+)?)\b/gi)) out.push((m[1] + m[2]).toLowerCase().replace(".", ""));
+  if (THRESHOLD_CONTEXT.test(s) && (MINIMUM.test(s) || NO_FUNCTIONALITY.test(s))) out.push("functionality");
+  if (PREFERENCE.test(s) && POINTSYS.test(s)) out.push("preference-system");
+  if (!out.length && DIRECTIVE.test(s) && ACTION.test(s) && (BID.test(s) || DISQUALIFY.test(s))) out.push("submission-clause");
+  return [...new Set(out)];
+}
+function classify(s, key, context) {
+  if (key === "functionality" && NO_FUNCTIONALITY.test(s)) return "optional";
+  if (NO_DISQUALIFICATION.test(s)) return PREFERENCE.test(s) || /\bpoints?\b/i.test(s) ? "preference_points" : "optional";
+  if (NEGATED.test(s) && /\b(?:whereas|however|but)\b/i.test(s) && keysFor(s).length > 1) return "unclear";
+  if (DEFINITION.test(s) && !DIRECTIVE.test(s)) return "unclear";
+  if (NEGATED.test(s)) return PREFERENCE.test(s) ? "preference_points" : "optional";
+  if (key === "functionality") return thresholdValue(s) !== null ? "technical_threshold" : "unclear";
+  if (key === "preference-system") return /\b(?:either|or)\b/i.test(s) ? "unclear" : PREFERENCE.test(s) ? "preference_points" : "unclear";
+  if (PREFERENCE.test(s) && /\b(?:to claim|for (?:claiming )?(?:preference points?|specific goals?)|not (?:claim|award)|no (?:preference )?points?|points? (?:are |will be )?(?:awarded|allocated)|proof of specific goals?)\b/i.test(s) && !["functionality", "preference-system"].includes(key)) {
+    if (DISQUALIFY.test(s)) return "unclear";
+    if (key === "bbbee" || /^sbd6|^mbd6/.test(key) || key === "preference-system") return "preference_points";
+  }
+  if (CONDITIONAL.test(s) && (DIRECTIVE.test(s) || ACTION.test(s))) return "conditional";
+  if (ALTERNATIVE.test(s) || /\bor\b/i.test(s) && /acceptable proof|equivalent|alternative/i.test(s)) return "unclear";
+  if (context && BLOCK_HEADING.test(context)) return "mandatory";
+  if (DIRECTIVE.test(s) && (ACTION.test(s) || BID.test(s) || /\b(?:required|compulsory|mandatory)\b/i.test(s)) || /^(?:[\d.)]+\s*)?(?:submit|attach|complete|provide|return|sign)\b/i.test(s) && BID.test(s)) return "mandatory";
+  if (/\bmay\b/i.test(s) && ACTION.test(s)) return "optional";
+  return "unclear";
+}
+function analyseComplianceReliability(text) {
+  const pages = splitTenderPages(text);
+  const groups = /* @__PURE__ */ new Map();
+  for (const p of pages) {
+    const k = p.documentId || "(unlabelled document)";
+    groups.set(k, [...groups.get(k) || [], p]);
+  }
+  let expected = 0, absent = 0, readable = 0, unknownPage = false;
+  for (const list of groups.values()) {
+    const marked = list.filter((p) => p.page !== void 0);
+    if (!marked.length || list.some((p) => p.page === void 0)) unknownPage = true;
+    const declared = marked.map((p) => p.total || 0);
+    const total = Math.max(0, ...declared);
+    expected += total;
+    if (new Set(declared).size > 1 || new Set(marked.map((p) => p.page)).size !== marked.length) unknownPage = true;
+    for (let i = 1; i <= total; i++) {
+      const p = marked.find((p2) => p2.page === i);
+      if (!p || normalize(p.text).length < 20) absent++;
+      else readable++;
+    }
+  }
+  const possibleAddendum = ADDENDUM.test(text) || pages.some((p) => /addend|corrigendum/i.test(p.documentId || ""));
+  const possibleCancellation = CANCEL.test(text);
+  const unknowns = ["Official pack completeness and addenda history are not independently verified"];
+  if (unknownPage || !expected) unknowns.push("Some source text has no reliable page markers");
+  if (absent) unknowns.push("Blank, missing or unreadable pages require inspection: " + absent);
+  if (possibleAddendum) unknowns.push("Addendum or amended instructions require precedence review before filing");
+  if (possibleCancellation) unknowns.push("Possible cancellation: verify current issuer notice before bidding");
+  const requirements = [];
+  const unclearRows = [];
+  const seen = /* @__PURE__ */ new Set();
+  const counts = /* @__PURE__ */ new Map();
+  let truncated = false;
+  for (const p of pages) for (const segment of [...structuredSegments(p.text), ...segments(p.text).map((quote) => ({ quote, context: void 0 }))]) {
+    const s = segment.quote, context = segment.context;
+    const docKey = p.documentId || "(unlabelled document)";
+    const count = counts.get(docKey) || { candidateCount: 0, omittedCount: 0 };
+    counts.set(docKey, count);
+    const keys = keysFor(s);
+    if (context && !keys.length) keys.push("submission-clause");
+    for (const key of keys) {
+      let effect = s.length > 1200 ? "unclear" : classify(s, key, context);
+      if (possibleAddendum && AMENDED.test(s) && effect !== "optional") effect = "unclear";
+      const quote = s.length > 1200 ? s.slice(0, 1200) : s;
+      const signature = [key, effect, p.documentId, effect === "unclear" ? "" : p.page, quote.toLowerCase()].join("|");
+      if (seen.has(signature)) continue;
+      seen.add(signature);
+      const v = key === "functionality" ? thresholdValue(s) : null;
+      const target = effect === "unclear" ? unclearRows : requirements;
+      const limit = effect === "unclear" ? 800 : MAX_CANDIDATES;
+      count.candidateCount++;
+      if (target.length >= limit) {
+        truncated = true;
+        count.omittedCount++;
+        continue;
+      }
+      target.push({ key, effect, quote, documentId: p.documentId, page: p.page, explicitDisqualification: effect === "mandatory" && (DISQUALIFY.test(s) || Boolean(context && DISQUALIFY.test(context))), ...context ? { contextQuote: context } : {}, ...v !== null ? { detail: v + "%" } : {}, ...effect === "conditional" ? { condition: quote } : {}, citation: p.page !== void 0 ? "page-marked" : "page-unavailable" });
+    }
+  }
+  requirements.push(...unclearRows);
+  const thresholdRows = requirements.filter((r) => r.key === "functionality" && r.effect === "technical_threshold");
+  const thresholdSet = new Set(thresholdRows.map((r) => r.detail));
+  let technicalThresholdPercentage = null;
+  if (thresholdSet.size === 1 && !possibleAddendum && thresholdRows.every((r) => r.page !== void 0)) technicalThresholdPercentage = Number([...thresholdSet][0].replace("%", ""));
+  if (thresholdSet.size > 1) {
+    unknowns.push("Multiple functionality thresholds; verify the controlling stage and score");
+  }
+  if (possibleAddendum || possibleCancellation) {
+    for (const r of thresholdRows) r.effect = "unclear";
+  }
+  const noFunctionality = requirements.some((r) => r.key === "functionality" && r.effect === "optional" && r.page !== void 0 && NO_FUNCTIONALITY.test(r.quote));
+  if (noFunctionality && thresholdRows.length) {
+    technicalThresholdPercentage = null;
+    unknowns.push("Functionality applicability and score conflict; verify the controlling stage");
+  }
+  const technicalThresholdStatus = technicalThresholdPercentage !== null ? "confirmed" : noFunctionality && !thresholdRows.length && !possibleAddendum && !possibleCancellation ? "not_applicable" : thresholdRows.length ? "multiple_or_ambiguous" : "not_confirmed";
+  if (technicalThresholdPercentage === null && technicalThresholdStatus !== "not_applicable") unknowns.push("No single page-supported technical threshold confirmed");
+  if (requirements.some((r) => r.effect === "unclear")) unknowns.push("Unclear mentions, conditions or alternatives require review");
+  if (truncated) unknowns.push("Candidate output limit reached; some source clauses omitted");
+  if (!requirements.some((r) => r.effect !== "unclear")) unknowns.push("No explicit supported requirement established; absence is not proof");
+  return { version: 1, requirements, coverage: { providedCharacters: text.length, markedPages: expected, readableMarkedPages: readable, blankOrMissingPages: absent, documents: groups.size, status: unknownPage || absent || !expected ? "partial-or-page-unknown" : "represented-pages-readable", packCompleteness: "unverified", documentCoverage: [...groups.entries()].map(([documentId, list]) => ({ documentId, markedPages: list.filter((p) => p.page !== void 0).length, readablePages: list.filter((p) => p.page !== void 0 && normalize(p.text).length >= 20).length, ...counts.get(documentId) || { candidateCount: 0, omittedCount: 0 } })) }, unknowns, technicalThresholdPercentage, technicalThresholdStatus, possibleAddendum, possibleCancellation, requiresManualReview: true };
+}
+function explicitClosingDate(text) {
+  const found = /* @__PURE__ */ new Set();
+  const months = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+  for (const m of text.matchAll(/\bclosing\s+(?:date(?:\s+and\s+time)?|deadline)\s*[:.\-]?\s*([^\n]{0,90})/gi)) {
+    const s = m[1], iso = s.match(/\b(20\d{2})-(\d{1,2})-(\d{1,2})\b/), named = s.match(/\b(\d{1,2})\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+(20\d{2})\b/i), numeric = s.match(/\b(\d{1,2})[\/\-](\d{1,2})[\/\-](20\d{2})\b/);
+    let parts;
+    if (iso) parts = [+iso[1], +iso[2] - 1, +iso[3]];
+    else if (named) parts = [+named[3], months.indexOf(named[2].toLowerCase()), +named[1]];
+    else if (numeric) parts = [+numeric[3], +numeric[2] - 1, +numeric[1]];
+    if (!parts) continue;
+    const [y, mon, d] = parts;
+    const date = new Date(Date.UTC(y, mon, d));
+    if (date.getUTCFullYear() === y && date.getUTCMonth() === mon && date.getUTCDate() === d) found.add(date.toISOString().slice(0, 10));
+  }
+  return { date: found.size === 1 ? [...found][0] : null, conflict: found.size > 1 };
+}
+
+// src/lib/utils/cidbGradeText.ts
+var TOKEN = String.raw`\b([1-9])\s?(CE|EE|GB|ME|EB|EP|S[A-Q])(?:(?:\s*\/\s*|\s*)PE)?\b`;
+function cidbTokens(text) {
+  return [...text.matchAll(new RegExp(TOKEN, "gi"))];
+}
+function canonical(token) {
+  return `${token[1]}${token[2].toUpperCase()}${/PE$/i.test(token[0]) ? " PE" : ""}`;
+}
+function cidbGradingLogic(text, tokens = cidbTokens(text)) {
+  if (tokens.length < 2) return "single";
+  const between = tokens.slice(1).map((token, i) => {
+    const before = tokens[i];
+    return text.slice(before.index + before[0].length, token.index);
+  });
+  if (new Set(tokens.map((token) => token[2].toUpperCase())).size === 1 && between.every((part) => /^[\s()]*or[\s()]+$/i.test(part))) return "any";
+  if (tokens.every((token) => !/PE$/i.test(token[0])) && between.every((part) => /^\s+and\s+$/i.test(part))) return "all";
+  return "review";
+}
+function cidbCandidateText(text, tokens = cidbTokens(text)) {
+  if (!tokens.length) return void 0;
+  const grades = [...new Set(tokens.map(canonical))];
+  const logic = cidbGradingLogic(text, tokens);
+  return grades.join(logic === "all" ? " and " : logic === "any" ? " or " : "; ");
+}
+function preserveCidbEvidence(preferred, other) {
+  if (!preferred?.trim()) return other?.trim() || void 0;
+  if (!other?.trim()) return preferred;
+  const a = [...new Set(cidbTokens(preferred).map(canonical))];
+  const b = [...new Set(cidbTokens(other).map(canonical))];
+  if (!b.length) return preferred;
+  if (b.every((token) => a.includes(token))) {
+    if (a.length > 1 && a.every((token) => b.includes(token)) && cidbGradingLogic(preferred) !== cidbGradingLogic(other)) return a.join("; ");
+    return preferred;
+  }
+  if (a.every((token) => b.includes(token))) return other;
+  return [.../* @__PURE__ */ new Set([...a, ...b])].join("; ");
+}
+
 // src/lib/utils/extraRequirements.ts
 var norm = (s) => s.replace(/\s+/g, " ").trim();
 function detectPointsSystem(text) {
@@ -279,17 +588,13 @@ function detectPointsSystem(text) {
   if (has8020 !== has9010) return { system: has8020 ? "80/20" : "90/10", basis: "mention" };
   return { system: null, basis: null };
 }
-var CIDB_CLASS = "CE|GB|EB|ME|EP|SQ|SH|SK|SF|SO";
 function detectCidbGrade(text) {
   const src = text || "";
-  const re = new RegExp(`\\b([1-9])\\s?(${CIDB_CLASS})\\b(\\s*PE)?`, "g");
-  for (const m of src.matchAll(re)) {
-    const near = src.slice(Math.max(0, m.index - 300), m.index + 300);
-    if (/CIDB|contractor\s+grading|construction\s+industry\s+development/i.test(near)) {
-      return `${m[1]}${m[2]}${m[3] ? " PE" : ""}`;
-    }
-  }
-  return null;
+  const tokens = cidbTokens(src).filter((token) => {
+    const at = token.index;
+    return /CIDB|contractor\s+grading|construction\s+industry\s+development/i.test(src.slice(Math.max(0, at - 300), at + 300));
+  });
+  return cidbCandidateText(src, tokens) ?? null;
 }
 var PAGE_MARKER = /^\s*--\s*(\d+)\s+of\s+\d+\s*--\s*$/;
 var PAGE_ANY = /^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/m;
@@ -410,7 +715,7 @@ function redactPii(text) {
 var clean = (s) => s.replace(/\s+/g, " ").replace(/[\u2013\u2014]/g, "-").trim();
 var lines = (t) => t.split(/\r?\n/).map((l) => l.replace(/\s+$/g, ""));
 var trunc = (s, n = 160) => s.length > n ? s.slice(0, n - 1) + "..." : s;
-var KNOWN = {
+var KNOWN2 = {
   "SBD 1": "Invitation to Bid",
   "SBD 2": "Tax Clearance / Tax Compliance Status",
   "SBD 3.1": "Pricing Schedule (firm prices)",
@@ -649,17 +954,17 @@ function analyseTenderPack(text) {
     if (title.length < 4 || seen.has(code) || /^[(\d]/.test(title)) continue;
     const letters = title.replace(/[^A-Za-z]/g, "");
     if (letters.length < 4 || letters.replace(/[^A-Z]/g, "").length / letters.length < 0.7) continue;
-    if (/^(?:SBD|MBD)/.test(code) && !KNOWN[code]) continue;
+    if (/^(?:SBD|MBD)/.test(code) && !KNOWN2[code]) continue;
     if (/^(?:SBD|MBD)/.test(code) && /^(?:IS|ARE|MUST|SHALL)\b/i.test(title)) continue;
     seen.add(code);
     forms.push({ code, title: trunc(title, 110), action: actionFor(title), source: trunc(clean(l)) });
   }
   for (const m of flat.matchAll(/\b(SBD|MBD)\s*(\d(?:\.\d)?)\b/gi)) {
     const code = `${m[1].toUpperCase()} ${m[2]}`;
-    if (seen.has(code) || !KNOWN[code]) continue;
+    if (seen.has(code) || !KNOWN2[code]) continue;
     seen.add(code);
     const ctx = all.find((l) => new RegExp(`\\b${m[1]}\\s*${m[2].replace(".", "\\.")}\\b`, "i").test(l)) || "";
-    forms.push({ code, title: KNOWN[code], action: actionFor(KNOWN[code]), source: trunc(clean(ctx)) });
+    forms.push({ code, title: KNOWN2[code], action: actionFor(KNOWN2[code]), source: trunc(clean(ctx)) });
   }
   const documents = [];
   for (const d of DOCS) {
@@ -855,78 +1160,13 @@ Do not assume that SBD 4 requires commissioner stamping or that SBD 8 or SBD 9 a
   };
 }
 
-// src/lib/utils/sourceClauses.ts
-var PATTERNS = {
-  csd: /CSD|CENTRAL SUPPLIER DATABASE|MAAA/i,
-  sars: /SARS|TAX COMPLIANCE|TCS PIN|TAX PIN/i,
-  bbbee: /B-BBEE|BBBEE|BROAD-BASED BLACK ECONOMIC|SWORN AFFIDAVIT/i,
-  coida: /COIDA|COMPENSATION COMMISSIONER|LETTER OF GOOD STANDING/i,
-  cidb: /CIDB|CONSTRUCTION INDUSTRY DEVELOPMENT BOARD/i,
-  briefing: /COMPULSORY|BRIEFING SESSION|SITE MEETING|CLARIFICATION MEETING/i,
-  subcontracting: /30%|SUBCONTRACTING|DESIGNATED GROUP|TARGETED ENTERPRISES/i,
-  sbd1: /\bSBD\s*1\b/i,
-  sbd4: /\bSBD\s*4\b/i,
-  sbd61: /\bSBD\s*6\.1\b/i,
-  cipc: /\bCIPC\b/i,
-  identity: /identity documents|certified id/i
-};
-var OBLIGATION = /\b(must|shall|required|requirement|submit|attach|compulsory|mandatory|returnable|proof of|failure to)\b/i;
-var MAX_LEN = 320;
-var PAGE_MARKER2 = /^\s*--\s*(\d+)\s+of\s+\d+\s*--\s*$/;
-function segments(text) {
-  const out = [];
-  let page2 = /^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/m.test(text) ? 1 : void 0;
-  for (const line of text.split("\n")) {
-    const m = PAGE_MARKER2.exec(line);
-    if (m) {
-      page2 = Number(m[1]) + 1;
-      continue;
-    }
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    for (const s of trimmed.split(/(?<=[.!?])\s+(?=[A-Z(])/)) {
-      const t = s.trim();
-      if (t) out.push({ text: t, page: page2 });
-    }
-  }
-  return out;
-}
-function windowAround(text, re) {
-  if (text.length <= MAX_LEN) return text;
-  const m = re.exec(text);
-  const at = m ? m.index : 0;
-  let start = Math.max(0, at - MAX_LEN / 2);
-  let end = Math.min(text.length, start + MAX_LEN);
-  start = Math.max(0, end - MAX_LEN);
-  if (start > 0) {
-    const sp = text.indexOf(" ", start);
-    if (sp !== -1 && sp < at) start = sp + 1;
-  }
-  if (end < text.length) {
-    const sp = text.lastIndexOf(" ", end);
-    if (sp > at) end = sp;
-  }
-  return `${start > 0 ? "... " : ""}${text.slice(start, end)}${end < text.length ? " ..." : ""}`;
-}
-function findSourceClauses(text, keys) {
-  const segs = segments(text || "");
-  const result = {};
-  for (const key of keys ?? Object.keys(PATTERNS)) {
-    const re = PATTERNS[key];
-    const hits = segs.filter((s) => re.test(s.text));
-    if (!hits.length) continue;
-    const best = hits.find((s) => OBLIGATION.test(s.text)) ?? hits[0];
-    result[key] = { clause: windowAround(best.text, re), ...best.page ? { page: best.page } : {} };
-  }
-  return result;
-}
-
 // src/lib/services/documentParser.ts
 import { PDFParse } from "pdf-parse";
 async function extractTextFromPdf(data) {
+  let parser;
   try {
     const uint8 = data instanceof Uint8Array ? data : new Uint8Array(data);
-    const parser = new PDFParse({ data: uint8 });
+    parser = new PDFParse({ data: uint8 });
     const result = await parser.getText();
     let rawText = "";
     let pageCount = 1;
@@ -940,6 +1180,16 @@ async function extractTextFromPdf(data) {
       pageCount = result.pages.length;
     }
     const cleanText = rawText.replace(/\r\n/g, "\n").replace(/\u0000/g, "").replace(/\n{3,}/g, "\n\n").trim();
+    const markers = [...cleanText.matchAll(/^\s*--\s*(\d+)\s+of\s+(\d+)\s*--\s*$/gm)];
+    const pageNumbersKnown = markers.length === pageCount && markers.every((m, i) => Number(m[1]) === i + 1 && Number(m[2]) === pageCount);
+    let cursor = 0;
+    const readable = [];
+    for (const m of markers) {
+      const at = m.index || 0;
+      if (cleanText.slice(cursor, at).trim().length >= 20) readable.push(Number(m[1]));
+      cursor = at + m[0].length;
+    }
+    const pageCoverage = { totalPages: pageCount, readablePages: readable.length, missingOrBlankPages: Array.from({ length: pageCount }, (_, i) => i + 1).filter((n) => !readable.includes(n)), pageNumbersKnown };
     const refMatch = cleanText.match(/(?:TENDER|BID|REF|RFP|RFQ|CONTRACT)[\s.:#№\/-]*([A-Z0-9\/\-_.]{3,35})/i) || cleanText.match(/\b([A-Z]{2,6}[\s\/-]?\d{1,5}[\/-]\d{2,4}(?:-[A-Z0-9]+)?)\b/);
     const deptMatch = cleanText.match(/(?:ISSUING AUTHORITY|ORGAN OF STATE|DEPARTMENT|MUNICIPALITY|ENTITY|AGENCY)[:\s]+([^\n\r]{4,80})/i) || cleanText.match(/\b(Small Enterprise Development Agency|SEDA|National Treasury|SANRAL|City of Cape Town|Drakenstein Municipality|Western Cape Government|PRASA|Eskom)\b/i);
     const dateMatch = cleanText.match(/(?:CLOSING DATE|DEADLINE|CLOSES)[:\s]+([0-9]{1,2}[\s\/\-][A-Za-z0-9]+[\s\/\-][0-9]{2,4})/i) || cleanText.match(/([0-9]{1,2}\s+(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+202[4-9])/i);
@@ -950,6 +1200,7 @@ async function extractTextFromPdf(data) {
       success: true,
       text: cleanText,
       pageCount,
+      pageCoverage,
       referenceGuess: pack.reference || (looseRef && /\d/.test(looseRef) ? looseRef : void 0),
       issuingDeptGuess: pack.issuer || (deptMatch ? (deptMatch[1] || deptMatch[0]).trim() : void 0),
       closingDateGuess: dateMatch ? dateMatch[1].trim() : void 0,
@@ -963,6 +1214,11 @@ async function extractTextFromPdf(data) {
       pageCount: 0,
       error: err.message || "Failed to extract text from PDF file"
     };
+  } finally {
+    try {
+      await parser?.destroy();
+    } catch {
+    }
   }
 }
 function isRawPdfString(input) {
@@ -1057,7 +1313,7 @@ Output strictly a valid JSON object with NO markdown code fences and NO explanat
   },
 Set each checklist boolean true ONLY when the tender text itself lists that item as a requirement; otherwise false. Never infer a statutory obligation that the text does not state.
   "points": "80/20" or "90/10" exactly as stated in the text, or null if the text does not state the preference-point system,
-  "technicalThreshold": 75
+  "technicalThreshold": null
 }
 
 Document Text:
@@ -1276,7 +1532,7 @@ ${rawText.slice(0, 1e4)}`;
         ]
       },
       points: points || null,
-      technicalThreshold: 70
+      technicalThreshold: null
     },
     modelUsed: "Rule-based procurement preview (no language model)",
     failoverOccurred: config.provider !== "statutory",
@@ -1322,7 +1578,7 @@ async function executeRfpPipeline({
     const pdfSpan = createSpan("PDF Stream Text Extraction", "agent.pipeline", "Extract readable text from PDF binary");
     try {
       const parsed = await parseRawPdfString(rawText);
-      if (parsed.success && parsed.text) {
+      if (parsed.success && parsed.text && parsed.text.replace(/^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/gm, "").trim().length >= 40) {
         workingText = parsed.text;
         finalizeSpan(pdfSpan, "success", { pageCount: parsed.pageCount, extractedChars: workingText.length });
         addTrace(`[PDF Engine] Decoded ${parsed.pageCount} PDF pages (${workingText.length} characters) successfully.`);
@@ -1331,10 +1587,11 @@ async function executeRfpPipeline({
         }
       } else {
         finalizeSpan(pdfSpan, "failed", { error: parsed.error });
-        addTrace(`[PDF Engine] Fallback: using raw text (${parsed.error}).`);
+        throw new Error("No reliable extracted text from this PDF; use the document reader or inspect the original scan.");
       }
     } catch (e) {
       finalizeSpan(pdfSpan, "failed", { error: e.message });
+      throw new Error("No reliable extracted text from this PDF; use the document reader or inspect the original scan.");
     }
   }
   addTrace(`[Privacy] ${DOCUMENT_REDACTION_NOTICE}`);
@@ -1369,44 +1626,60 @@ async function executeRfpPipeline({
     addTrace(`[Sentry Trace] Error in LLM Extraction: ${error.message}`);
     throw error;
   }
+  const reliability = analyseComplianceReliability(sanitizedText);
+  const mandatory = (key) => reliability.requirements.some((r) => r.key === key && r.effect === "mandatory");
+  addTrace(`[Compliance Evidence] Scanned all ${sanitizedText.length} provided characters; model context (when used) is metadata-only and capped at 10,000 characters. Official pack completeness remains unverified.`);
+  const sourceCidb = detectCidbGrade(sanitizedText);
+  extractedData.cidbGrading = sourceCidb;
   const complianceSpan = createSpan("South African Regulatory Checklist Evaluation", "compliance.evaluate", "Validating CSD, SARS, B-BBEE, CIDB, COIDA");
   addTrace(`[Compliance Engine] Returnables found in the tender text: CSD (${extractedData.checklist?.csd ? "listed" : "not found in text"}), SARS PIN (${extractedData.checklist?.sars ? "listed" : "not found in text"}), B-BBEE (${extractedData.checklist?.bbbee ? "listed" : "not found in text"}), CIDB (${extractedData.cidbGrading || "not found in text"}). Confirm against the tender's own returnables list.`);
   await new Promise((r) => setTimeout(r, 40));
   finalizeSpan(complianceSpan, "success", {
-    csdRequired: extractedData.checklist?.csd ?? false,
-    sarsRequired: extractedData.checklist?.sars ?? false,
-    bbbeeRequired: extractedData.checklist?.bbbee ?? false,
+    csdRequired: mandatory("csd"),
+    sarsRequired: mandatory("sars"),
+    bbbeeRequired: mandatory("bbbee"),
     cidbGrading: extractedData.cidbGrading || null
   });
   const pack = analyseTenderPack(sanitizedText);
+  const dateEvidence = explicitClosingDate(sanitizedText);
+  const groundedClosingDate = !dateEvidence.conflict && !reliability.possibleAddendum && !reliability.possibleCancellation ? dateEvidence.date : null;
+  if (!groundedClosingDate) {
+    pack.closing = void 0;
+    reliability.unknowns.push(dateEvidence.conflict ? "Conflicting explicit closing dates; verify the controlling date" : "No single controlling closing date confirmed");
+  }
+  pack.technical.threshold = reliability.technicalThresholdPercentage === null ? void 0 : "at least " + reliability.technicalThresholdPercentage + "%";
   const ruleBased = extractedData.title === void 0 || /rule-based/i.test(modelUsedName || "");
+  const pointsSource = detectPointsSystem(sanitizedText);
+  const systemMatch = sanitizedText.match(/\b(80\s*\/\s*20|90\s*\/\s*10)\b\)?\s+(?:preference\s+)?(?:point[s]?\s+)?system\s+appl(?:ies|icable)/i);
+  const groundedPoints = reliability.possibleAddendum || reliability.possibleCancellation ? null : pointsSource.basis === "stated" ? pointsSource.system : systemMatch && pointsSource.system ? pointsSource.system : null;
   const tenderDoc = {
     title: ruleBased && pack.title || extractedData.title || "South African Public Sector RFP",
     referenceNumber: (ruleBased && pack.reference && (!extractedData.referenceNumber || extractedData.referenceNumber === referenceId) ? pack.reference : "") || extractedData.referenceNumber || referenceId,
     issuingDepartment: (ruleBased && pack.issuer && (!extractedData.issuingDepartment || /^Organ of State/i.test(extractedData.issuingDepartment) || !sanitizedText.slice(0, 4e3).includes(extractedData.issuingDepartment)) ? pack.issuer : "") || extractedData.issuingDepartment || "Organ of State",
     submissionPack: pack,
-    ...extractedData.closingDate && !isNaN(Date.parse(extractedData.closingDate)) ? { closingDate: new Date(extractedData.closingDate) } : {},
+    complianceReliability: reliability,
+    ...groundedClosingDate ? { closingDate: new Date(groundedClosingDate) } : {},
     cidbGradingRequired: extractedData.cidbGrading,
     estimatedBudget: extractedData.estimatedBudget || "Not Specified",
     province: extractedData.province || "National / South Africa",
     category: extractedData.category || "ICT & Technology",
     extractedComplianceChecklist: {
-      csdRequired: extractedData.checklist?.csd ?? false,
-      sarsPinRequired: extractedData.checklist?.sars ?? false,
-      bbbeeRequired: extractedData.checklist?.bbbee ?? false,
-      coidaRequired: extractedData.checklist?.coida ?? false,
-      compulsoryBriefing: extractedData.checklist?.compulsoryBriefing ?? false,
-      subcontracting30Percent: extractedData.checklist?.subcontracting30Percent ?? false,
-      additionalDocuments: extractedData.checklist?.additionalDocuments || []
+      csdRequired: mandatory("csd"),
+      sarsPinRequired: mandatory("sars"),
+      bbbeeRequired: mandatory("bbbee"),
+      coidaRequired: mandatory("coida"),
+      compulsoryBriefing: mandatory("briefing"),
+      subcontracting30Percent: reliability.requirements.some((r) => r.key === "subcontracting" && r.effect === "mandatory" && /30\s*%/.test(r.quote)),
+      additionalDocuments: reliability.requirements.filter((r) => r.effect === "mandatory" && !["csd", "sars", "bbbee", "briefing", "subcontracting"].includes(r.key)).map((r) => r.quote.slice(0, 240)).filter((x, i, a) => a.indexOf(x) === i)
     },
     evaluationCriteria: {
-      preferencePointsSystem: extractedData.points === "80/20" || extractedData.points === "90/10" ? extractedData.points : "unknown",
-      technicalThresholdPercentage: extractedData.technicalThreshold || 70,
-      ...extractedData.points === "90/10" ? { priceWeight: 90, specificGoalsWeight: 10 } : extractedData.points === "80/20" ? { priceWeight: 80, specificGoalsWeight: 20 } : {}
+      preferencePointsSystem: groundedPoints || "unknown",
+      technicalThresholdPercentage: reliability.technicalThresholdPercentage,
+      ...groundedPoints === "90/10" ? { priceWeight: 90, specificGoalsWeight: 10 } : groundedPoints === "80/20" ? { priceWeight: 80, specificGoalsWeight: 20 } : {}
     },
     rawTextExcerpt: sanitizedText.slice(0, 2e3),
     // Verbatim passages (from the redacted text) behind each reported requirement.
-    sourceClauses: findSourceClauses(sanitizedText),
+    sourceClauses: Object.fromEntries(reliability.requirements.filter((r) => r.effect === "mandatory" || r.effect === "conditional").filter((r) => ["csd", "sars", "bbbee", "coida", "cidb", "briefing", "subcontracting", "sbd1", "sbd4", "sbd61", "cipc", "identity"].includes(r.key)).reverse().map((r) => [r.key, { clause: r.quote, ...r.page ? { page: r.page } : {} }])),
     extraRequirements: findExtraRequirements(sanitizedText),
     createdAt: /* @__PURE__ */ new Date()
   };
@@ -1444,12 +1717,13 @@ function requirementsFromRecord(record, readAt) {
   const checklist = record?.extractedComplianceChecklist;
   if (!checklist || typeof checklist !== "object" || Array.isArray(checklist)) return null;
   const asked = REQUIRED_FLAGS.some((flag) => checklist[flag] === true) || Array.isArray(checklist.additionalDocuments) && checklist.additionalDocuments.length > 0;
-  if (!asked) return null;
+  if (!asked && !record.complianceReliability) return null;
   const cidb = typeof record?.cidbGradingRequired === "string" ? record.cidbGradingRequired.trim() : "";
   return {
-    extractedComplianceChecklist: checklist,
+    extractedComplianceChecklist: record.complianceReliability ? { ...checklist, additionalDocuments: record.complianceReliability.requirements.filter((r) => r.effect === "mandatory" && !["csd", "sars", "bbbee", "coida", "cidb", "briefing", "subcontracting"].includes(r.key)).map((r) => String(r.key)).filter((x, i, a) => a.indexOf(x) === i) } : checklist,
     ...cidb ? { cidbGradingRequired: cidb } : {},
-    requirementsReadAt: readAt.toISOString()
+    requirementsReadAt: readAt.toISOString(),
+    ...record.complianceReliability ? { requirementsReviewRequired: true } : {}
   };
 }
 function usableReading(entry) {
@@ -1462,7 +1736,8 @@ function usableReading(entry) {
   return {
     extractedComplianceChecklist: checklist,
     ...cidb ? { cidbGradingRequired: cidb } : {},
-    requirementsReadAt: readAt
+    requirementsReadAt: readAt,
+    ...entry.requirementsReviewRequired === true ? { requirementsReviewRequired: true } : {}
   };
 }
 function sanitizeReadings(input) {
@@ -1490,19 +1765,24 @@ function tenderForTenant(tender, tenantId) {
   if (!tender || typeof tender !== "object") return tender;
   const { requirementsByTenant: _readings, ...rest } = tender;
   const publicPart = typeof rest.requirementsReadAt === "string" ? (() => {
-    const { extractedComplianceChecklist: _c, requirementsReadAt: _r, requirementsKnown: _k, ...clean3 } = rest;
+    const { extractedComplianceChecklist: _c, requirementsReadAt: _r, requirementsKnown: _k, requirementsReviewRequired: _review, complianceReliability: _reliability, ...clean3 } = rest;
     return clean3;
   })() : rest;
+  const excerpt = typeof rest.rawTextExcerpt === "string" ? rest.rawTextExcerpt : "";
+  const publicGrade = preserveCidbEvidence(detectCidbGrade(excerpt), publicPart.cidbGradingRequired);
+  const publicView = publicGrade ? { ...publicPart, cidbGradingRequired: publicGrade } : publicPart;
   const mine = requirementsForTenant(tender, tenantId);
   if (!mine) {
-    return rest.requirementsReadAt ? { ...publicPart, requirementsKnown: false } : publicPart;
+    return rest.requirementsReadAt ? { ...publicView, requirementsKnown: false } : publicView;
   }
+  const grade = preserveCidbEvidence(publicGrade, mine.cidbGradingRequired);
   return {
-    ...publicPart,
+    ...publicView,
     extractedComplianceChecklist: mine.extractedComplianceChecklist,
-    ...mine.cidbGradingRequired ? { cidbGradingRequired: mine.cidbGradingRequired } : {},
+    ...grade ? { cidbGradingRequired: grade } : {},
     requirementsReadAt: mine.requirementsReadAt,
-    requirementsKnown: true
+    requirementsKnown: true,
+    ...mine.requirementsReviewRequired ? { requirementsReviewRequired: true } : {}
   };
 }
 async function recordTenderRequirements(store, archive, referenceNumber, tenantId, record, now = /* @__PURE__ */ new Date()) {
@@ -1569,8 +1849,7 @@ function clean2(text) {
   return typeof text === "string" ? text.replace(/\s+/g, " ").trim() : "";
 }
 function findCidbGrade(text) {
-  const m = text.match(/\b([1-9])\s?(CE|GB|ME|EP|SQ|SH|SO|EB)\b/i);
-  return m ? `${m[1]}${m[2].toUpperCase()}` : void 0;
+  return cidbCandidateText(text);
 }
 var NOTICE_RULES = [
   { type: "cancellation", pattern: /^\s*(?:tender\s+)?cancel(?:l)?ation\b/i },
@@ -2224,12 +2503,11 @@ function parseClosingDate(value) {
 function sastDayNumber(d) {
   return Math.floor((d.getTime() + SAST_OFFSET_MS) / DAY_MS);
 }
-var CIDB_TOKEN_SOURCE = "\\b([1-9])\\s?(CE|EE|GB|ME|EB|EP|S[A-Q])(\\s?PE)?\\b";
 function parseCidbGradings(value) {
   if (!value) return [];
   const out = [];
-  for (const m of value.matchAll(new RegExp(CIDB_TOKEN_SOURCE, "gi"))) {
-    out.push({ grade: Number(m[1]), className: m[2].toUpperCase(), pe: Boolean(m[3]) });
+  for (const m of cidbTokens(value)) {
+    out.push({ grade: Number(m[1]), className: m[2].toUpperCase(), pe: /PE$/i.test(m[0]) });
   }
   return out;
 }
@@ -2246,16 +2524,23 @@ function clearsOnlyOnPeUplift(need, have) {
 }
 function cidbQualifies(required, held) {
   const need = parseCidbGradings(required);
-  if (need.length === 0) return true;
+  if (need.length === 0) return !required?.trim();
   const have = parseCidbGradings(held);
   if (have.length === 0) return false;
-  return need.some((req) => have.some((h) => h.className === req.className && meetsGrade(h, req)));
+  const logic = cidbGradingLogic(required);
+  if (logic === "review") return false;
+  const matches = (req) => have.some((h) => h.className === req.className && meetsGrade(h, req));
+  return logic === "all" ? need.every(matches) : need.some(matches);
 }
 function cidbGap(required, held) {
   const need = parseCidbGradings(required);
   const have = parseCidbGradings(held);
   if (have.length === 0) {
     return `Tender requires CIDB ${required}; "${held}" is not a readable CIDB grading (one digit and two letters, e.g. 6CE).`;
+  }
+  if (cidbGradingLogic(required) === "all") {
+    const missing = need.filter((req) => !have.some((h) => h.className === req.className && meetsGrade(h, req)));
+    return `Tender requires every listed CIDB grading; profile still needs ${missing.map((req) => req.grade + req.className).join(", ")}.`;
   }
   const sameClass = need.some((r) => have.some((h) => h.className === r.className));
   if (!sameClass) {
@@ -2269,8 +2554,8 @@ function rankTenderAgainstProfile(tender, profile, now) {
   if (!closing) return null;
   if (closing.getTime() <= now.getTime()) return null;
   const daysToClose = Math.max(0, sastDayNumber(closing) - sastDayNumber(now));
-  const requirementsKnown = Boolean(tender.extractedComplianceChecklist);
   const checklist = tender.extractedComplianceChecklist || {};
+  const requirementsKnown = Boolean(tender.complianceReliability || Object.entries(checklist).some(([k, v]) => k === "additionalDocuments" ? Array.isArray(v) && v.length > 0 : v === true));
   const met = [];
   const gaps = [];
   const review = [];
@@ -2288,8 +2573,11 @@ function rankTenderAgainstProfile(tender, profile, now) {
     "CSD registration on file.",
     "Tender requires CSD registration; profile has no CSD number on file."
   );
-  const hasSarsPin = Boolean((profile.taxComplianceStatusPin || "").trim()) || Boolean(profile.taxComplianceStatusPinUnavailable);
-  check(
+  const hasSarsPin = Boolean((profile.taxComplianceStatusPin || "").trim());
+  if (checklist.sarsPinRequired && profile.taxComplianceStatusPinUnavailable && !hasSarsPin) {
+    applicable += 1;
+    review.push("A SARS PIN was saved but cannot currently be read or verified. Confirm the PIN and tax status before bidding.");
+  } else check(
     checklist.sarsPinRequired,
     hasSarsPin,
     "SARS Tax Compliance Status PIN on file.",
@@ -2321,11 +2609,13 @@ function rankTenderAgainstProfile(tender, profile, now) {
     const have = parseCidbGradings(held);
     if (need.length === 0) {
       review.push(`The tender states a CIDB grading ("${tender.cidbGradingRequired}") that is not a readable class and grade: check the tender document.`);
+    } else if (cidbGradingLogic(tender.cidbGradingRequired) === "review") {
+      review.push("CIDB: Check the official tender pack to confirm which grades are mandatory together and which are alternatives.");
     } else if (cidbQualifies(tender.cidbGradingRequired, held)) {
       if (clearsOnlyOnPeUplift(need, have)) {
         review.push(`You hold CIDB ${held} and the tender names ${tender.cidbGradingRequired}. This app does not decide whether that qualifies: verify the tender's own wording and current CIDB guidance.`);
       } else {
-        met.push(`CIDB grading ${held} meets the required ${tender.cidbGradingRequired}.`);
+        met.push(`Declared CIDB grading ${held} matches the grade/class evidence ${tender.cidbGradingRequired}; verify the current registration.`);
       }
     } else if (held) {
       gaps.push(cidbGap(tender.cidbGradingRequired, held));
@@ -2333,6 +2623,12 @@ function rankTenderAgainstProfile(tender, profile, now) {
       gaps.push(`Tender requires CIDB ${tender.cidbGradingRequired}; profile has no CIDB grading on file.`);
     }
   }
+  if (checklist.csdRequired && hasCsd) review.push("CSD number on file is not independent proof of current registration.");
+  if (checklist.sarsPinRequired && hasSarsPin) review.push("A saved SARS PIN is not verification of current tax compliance.");
+  if (checklist.bbbeeRequired && hasBbbee) review.push("Saved B-BBEE level is not verified proof of the tender condition or points claim.");
+  if (checklist.coidaRequired && profile.coidaGoodStandingValid) review.push("Confirm the actual COIDA letter and its validity; a profile declaration is not evidence.");
+  if (Array.isArray(checklist.additionalDocuments) && checklist.additionalDocuments.length) review.push("Tender-specific returnables still need evidence: " + checklist.additionalDocuments.length + " listed item(s).");
+  if (requirementsKnown) review.push("Profile matching does not verify the full official tender pack, all mandatory returnables, addenda or bidder evidence. Complete the documented application checks before treating the bid as ready.");
   let score = applicable === 0 ? 0.5 : met.length / applicable;
   const tenderProvince = (tender.province || "").toLowerCase();
   const profileProvince = (profile.province || "").toLowerCase();
@@ -4940,6 +5236,20 @@ function createBillingApiRouter(config, repos, fetchImpl) {
 
 // src/lib/server/readiness.ts
 var RESOLVED = ["satisfied", "not_applicable"];
+var PACK_REVIEW_ID = "req-pack-review";
+function packReview() {
+  return { id: PACK_REVIEW_ID, label: "Confirm the full official tender pack, all pages, addenda, current status and tender-specific returnables", source: { type: "tender_clause", reference: "Whole official tender pack and any controlling addenda; extraction completeness is unverified" }, status: "needs_review" };
+}
+function isResolved(r) {
+  return r.status === "satisfied" ? Boolean(r.evidenceNote?.trim()) : r.status === "not_applicable" && r.id !== PACK_REVIEW_ID && Boolean(r.notApplicableReason?.trim());
+}
+function applicationWithPackReview(app2) {
+  const prior = app2.requirements.some((r) => r.id === PACK_REVIEW_ID) ? app2.requirements : [...app2.requirements, packReview()];
+  const requirements = prior.map((r) => RESOLVED.includes(r.status) && !isResolved(r) ? { ...r, status: "needs_review" } : r);
+  const next = { ...app2, requirements };
+  if (next.state === "ready" && !evaluateReadiness(next).ready) next.state = "draft";
+  return next;
+}
 function evaluateReadiness(app2) {
   if (app2.requirements.length === 0) {
     return {
@@ -4949,15 +5259,18 @@ function evaluateReadiness(app2) {
       totalCount: 0
     };
   }
-  const blockers = app2.requirements.filter((r) => !RESOLVED.includes(r.status)).map((r) => ({ requirementId: r.id, label: r.label, reason: r.status }));
-  const resolvedCount = app2.requirements.length - blockers.length;
-  return { ready: blockers.length === 0, blockers, resolvedCount, totalCount: app2.requirements.length };
+  const effective = app2.requirements.some((r) => r.id === PACK_REVIEW_ID) ? app2.requirements : [...app2.requirements, packReview()];
+  const blockers = effective.filter((r) => !isResolved(r)).map((r) => ({ requirementId: r.id, label: r.label, reason: RESOLVED.includes(r.status) ? "needs_review" : r.status }));
+  const resolvedCount = effective.length - blockers.length;
+  return { ready: blockers.length === 0, blockers, resolvedCount, totalCount: effective.length };
 }
 function seedRequirementsForTender(input) {
-  const text = input.rawText || "";
+  const text = redactPii(input.rawText || "");
+  const evidence = analyseComplianceReliability(text);
+  const mandatory = (key) => evidence.requirements.some((r) => r.key === key && r.effect === "mandatory");
   const cidbMentioned = /\bCIDB\b|\b[1-9](CE|GB|EB|EP|ME|SF|SQ|SW|SB|SC|SD|SE|SH|SI|SJ|SK|SL|SM|SN|SO)\b/i.test(text);
-  const csdMentioned = /\bCSD\b|central supplier database|\bMAAA\d+/i.test(text);
-  const sarsMentioned = /\bSARS\b|\bTCS\b|tax compliance status|tax pin/i.test(text);
+  const csdMentioned = mandatory("csd");
+  const sarsMentioned = mandatory("sars");
   const reqs = [
     {
       id: "req-csd",
@@ -4995,6 +5308,18 @@ function seedRequirementsForTender(input) {
       // this award is construction works must be confirmed by a human.
       status: "needs_review"
     });
+  }
+  reqs.push(packReview());
+  const already = /* @__PURE__ */ new Set(["csd", "sars", "cidb"]);
+  const seen = /* @__PURE__ */ new Set();
+  for (const candidate of evidence.requirements) {
+    if (already.has(candidate.key) || !["mandatory", "conditional", "technical_threshold"].includes(candidate.effect)) continue;
+    const sig = candidate.key + "|" + candidate.quote;
+    if (seen.has(sig)) continue;
+    seen.add(sig);
+    if (seen.size > 80) break;
+    const reference = [candidate.documentId, candidate.page ? "p. " + candidate.page : "page not established", candidate.quote.slice(0, 220)].filter(Boolean).join(" \xB7 ");
+    reqs.push({ id: "req-source-" + seen.size, label: (candidate.effect === "mandatory" ? "Verify mandatory item: " : candidate.effect === "technical_threshold" ? "Verify functionality threshold: " : "Confirm conditional applicability: ") + candidate.quote.slice(0, 170), source: { type: "tender_clause", reference }, status: "needs_review" });
   }
   return reqs;
 }
@@ -5592,6 +5917,10 @@ function createFoundation(options = {}) {
       res.status(400).json({ success: false, error: "tenderRef and title required" });
       return;
     }
+    if (typeof rawText === "string" && rawText.length > 2e6) {
+      res.status(413).json({ success: false, error: "Document text too large; review the complete pack manually." });
+      return;
+    }
     const now = /* @__PURE__ */ new Date();
     const app2 = {
       id: randomBytes6(12).toString("hex"),
@@ -5601,7 +5930,7 @@ function createFoundation(options = {}) {
       state: "draft",
       // Compulsory-requirement starters: only officially verified rules, each
       // with its source; uncertain applicability stays needs_review.
-      requirements: seedRequirementsForTender({ tenderRef: tenderRef.trim(), rawText: typeof rawText === "string" ? rawText.slice(0, 2e5) : void 0 }),
+      requirements: seedRequirementsForTender({ tenderRef: tenderRef.trim(), rawText: typeof rawText === "string" ? rawText : void 0 }),
       createdAt: now,
       updatedAt: now
     };
@@ -5610,18 +5939,19 @@ function createFoundation(options = {}) {
   });
   applicationsRouter.get("/", async (req, res) => {
     const apps = await repos.applications.listByTenant(req.auth.tenantId);
-    res.json({ success: true, applications: apps });
+    res.json({ success: true, applications: apps.map(applicationWithPackReview) });
   });
   applicationsRouter.get("/:id", async (req, res) => {
-    const app2 = await repos.applications.getById(req.auth.tenantId, req.params.id);
+    let app2 = await repos.applications.getById(req.auth.tenantId, req.params.id);
     if (!app2) {
       res.status(404).json({ success: false, error: "not_found" });
       return;
     }
+    app2 = applicationWithPackReview(app2);
     res.json({ success: true, application: app2, readiness: evaluateReadiness(app2) });
   });
   applicationsRouter.delete("/:id", async (req, res) => {
-    const app2 = await repos.applications.getById(req.auth.tenantId, req.params.id);
+    let app2 = await repos.applications.getById(req.auth.tenantId, req.params.id);
     if (!app2) {
       res.status(404).json({ success: false, error: "not_found" });
       return;
@@ -5630,11 +5960,12 @@ function createFoundation(options = {}) {
     res.json({ success: true, message: "Bid draft deleted." });
   });
   applicationsRouter.post("/:id/requirements", async (req, res) => {
-    const app2 = await repos.applications.getById(req.auth.tenantId, req.params.id);
+    let app2 = await repos.applications.getById(req.auth.tenantId, req.params.id);
     if (!app2) {
       res.status(404).json({ success: false, error: "not_found" });
       return;
     }
+    app2 = applicationWithPackReview(app2);
     const { label, sourceType, sourceReference } = req.body || {};
     if (typeof label !== "string" || !label.trim() || typeof sourceReference !== "string" || !sourceReference.trim()) {
       res.status(400).json({ success: false, error: "label and sourceReference required - every requirement names its tender clause or official rule" });
@@ -5656,19 +5987,24 @@ function createFoundation(options = {}) {
     res.json({ success: true, application: app2, readiness: evaluateReadiness(app2) });
   });
   applicationsRouter.post("/:id/requirements/:reqId/satisfy", async (req, res) => {
-    const app2 = await repos.applications.getById(req.auth.tenantId, req.params.id);
+    let app2 = await repos.applications.getById(req.auth.tenantId, req.params.id);
     if (!app2) {
       res.status(404).json({ success: false, error: "not_found" });
       return;
     }
+    app2 = applicationWithPackReview(app2);
     const requirement = app2.requirements.find((r) => r.id === req.params.reqId);
     if (!requirement) {
       res.status(404).json({ success: false, error: "requirement_not_found" });
       return;
     }
     const { evidenceNote } = req.body || {};
+    if (typeof evidenceNote !== "string" || !evidenceNote.trim()) {
+      res.status(400).json({ success: false, error: "evidenceNote required - record the documentary evidence or manual verification" });
+      return;
+    }
     requirement.status = "satisfied";
-    requirement.evidenceNote = typeof evidenceNote === "string" ? evidenceNote.slice(0, 500) : void 0;
+    requirement.evidenceNote = evidenceNote.trim().slice(0, 500);
     delete requirement.notApplicableReason;
     applyReadyInvariant(app2);
     app2.updatedAt = /* @__PURE__ */ new Date();
@@ -5676,14 +6012,19 @@ function createFoundation(options = {}) {
     res.json({ success: true, application: app2, readiness: evaluateReadiness(app2) });
   });
   applicationsRouter.post("/:id/requirements/:reqId/not-applicable", async (req, res) => {
-    const app2 = await repos.applications.getById(req.auth.tenantId, req.params.id);
+    let app2 = await repos.applications.getById(req.auth.tenantId, req.params.id);
     if (!app2) {
       res.status(404).json({ success: false, error: "not_found" });
       return;
     }
+    app2 = applicationWithPackReview(app2);
     const requirement = app2.requirements.find((r) => r.id === req.params.reqId);
     if (!requirement) {
       res.status(404).json({ success: false, error: "requirement_not_found" });
+      return;
+    }
+    if (requirement.id === "req-pack-review") {
+      res.status(400).json({ success: false, error: "The complete tender pack review cannot be marked not applicable" });
       return;
     }
     const { reason } = req.body || {};
@@ -5700,11 +6041,12 @@ function createFoundation(options = {}) {
     res.json({ success: true, application: app2, readiness: evaluateReadiness(app2) });
   });
   applicationsRouter.post("/:id/mark-ready", async (req, res) => {
-    const app2 = await repos.applications.getById(req.auth.tenantId, req.params.id);
+    let app2 = await repos.applications.getById(req.auth.tenantId, req.params.id);
     if (!app2) {
       res.status(404).json({ success: false, error: "not_found" });
       return;
     }
+    app2 = applicationWithPackReview(app2);
     const readiness = evaluateReadiness(app2);
     if (!readiness.ready) {
       res.status(409).json({ success: false, error: "application_incomplete", readiness });
@@ -7676,7 +8018,7 @@ app.post("/api/analyze", heavyOpLimiter, async (req, res) => {
       res.status(413).json({ success: false, error: "rawText too large (max 2M characters per analysis)" });
       return;
     }
-    const ref = referenceId || `RFP-ZA-${Date.now().toString().slice(-5)}`;
+    const ref = typeof referenceId === "string" ? referenceId.trim() : "";
     let profile = companyProfile || (Object.keys(userSmeProfile).length ? userSmeProfile : void 0);
     let selectedModelId = null;
     if (req.auth) {

@@ -30,7 +30,7 @@ test('a plain AND needs every CIDB class at its own minimum grade', () => {
     assert.ok(digest);
     assert.doesNotMatch(digest.text, /Looks ready/);
   }
-  assert.equal(rank(MANDATORY, '8CE and 6ME').verdict, 'ready');
+  assert.equal(rank(MANDATORY, '8CE and 6ME').verdict, 'close');
   assert.equal(cidbQualifies('8CE and 7CE', '7CE'), false);
 });
 
@@ -53,7 +53,7 @@ test('same-class alternatives still work, including clearly stated PE', () => {
     { grade: 6, className: 'CE', pe: true }, { grade: 4, className: 'ME', pe: true },
   ]);
   assert.equal(rank('7CE or 6CE/PE', '6CE').verdict, 'close');
-  assert.equal(rank('7CE or 6CE/PE', '6CE/PE').verdict, 'ready');
+  assert.equal(rank('7CE or 6CE/PE', '6CE/PE').verdict, 'close');
   assert.equal(rank('7CE or 6CE/PE', '5CE/PE').manualReview, true);
   assert.equal(cidbQualifies('Unreadable grading', '8CE'), false);
 });

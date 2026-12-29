@@ -13,7 +13,7 @@ import { createAuthRouter, createSessionMiddleware } from './auth';
 import { authorizeAndConsume, entitlementStatus, currentPeriodKey, usagePeriodKey, freemiumBaselineApplies, bonusAnalysesOf, FREEMIUM_INCLUDED_ANALYSES, TEST_COHORT_INCLUDED_ANALYSES, type AccessDecision } from './entitlement';
 import { allowanceFor, grantAnalyses, MAX_BONUS_PER_PERIOD, MAX_GRANT_ANALYSES } from './analysisAllowance';
 import { createWebhookRouter, createBillingApiRouter, MockBillingProvider, PaystackBillingProvider, type BillingProvider } from './billing';
-import { evaluateReadiness, seedRequirementsForTender, type BidApplication, type Requirement } from './readiness';
+import { applicationWithPackReview, evaluateReadiness, seedRequirementsForTender, type BidApplication, type Requirement } from './readiness';
 import { randomBytes, createHash } from 'node:crypto';
 import { AccountDeletionError, TenantWorkCoordinator } from './accountLifecycle';
 import { verifyPassword } from './passwords';
@@ -683,6 +683,7 @@ function applyReadyInvariant(app: BidApplication): void {
       res.status(400).json({ success: false, error: 'tenderRef and title required' });
       return;
     }
+    if(typeof rawText==='string'&&rawText.length>2_000_000){res.status(413).json({success:false,error:'Document text too large; review the complete pack manually.'});return;}
     const now = new Date();
     const app: BidApplication = {
       id: randomBytes(12).toString('hex'),
@@ -692,7 +693,7 @@ function applyReadyInvariant(app: BidApplication): void {
       state: 'draft',
       // Compulsory-requirement starters: only officially verified rules, each
       // with its source; uncertain applicability stays needs_review.
-      requirements: seedRequirementsForTender({ tenderRef: tenderRef.trim(), rawText: typeof rawText === 'string' ? rawText.slice(0, 200_000) : undefined }),
+      requirements: seedRequirementsForTender({ tenderRef: tenderRef.trim(), rawText: typeof rawText === 'string' ? rawText : undefined }),
       createdAt: now,
       updatedAt: now,
     };
@@ -702,22 +703,23 @@ function applyReadyInvariant(app: BidApplication): void {
 
   applicationsRouter.get('/', async (req: Request, res: Response) => {
     const apps = await repos.applications.listByTenant(req.auth!.tenantId);
-    res.json({ success: true, applications: apps });
+    res.json({ success: true, applications: apps.map(applicationWithPackReview) });
   });
 
   applicationsRouter.get('/:id', async (req: Request, res: Response) => {
-    const app = await repos.applications.getById(req.auth!.tenantId, req.params.id);
+    let app = await repos.applications.getById(req.auth!.tenantId, req.params.id);
     if (!app) {
       res.status(404).json({ success: false, error: 'not_found' });
       return;
     }
+    app=applicationWithPackReview(app);
     res.json({ success: true, application: app, readiness: evaluateReadiness(app) });
   });
 
   // Self-serve erasure of one bid draft. Tenant-scoped: another account's
   // draft id is indistinguishable from a missing one.
   applicationsRouter.delete('/:id', async (req: Request, res: Response) => {
-    const app = await repos.applications.getById(req.auth!.tenantId, req.params.id);
+    let app = await repos.applications.getById(req.auth!.tenantId, req.params.id);
     if (!app) {
       res.status(404).json({ success: false, error: 'not_found' });
       return;
@@ -727,11 +729,12 @@ function applyReadyInvariant(app: BidApplication): void {
   });
 
   applicationsRouter.post('/:id/requirements', async (req: Request, res: Response) => {
-    const app = await repos.applications.getById(req.auth!.tenantId, req.params.id);
+    let app = await repos.applications.getById(req.auth!.tenantId, req.params.id);
     if (!app) {
       res.status(404).json({ success: false, error: 'not_found' });
       return;
     }
+    app=applicationWithPackReview(app);
     const { label, sourceType, sourceReference } = req.body || {};
     if (typeof label !== 'string' || !label.trim() || typeof sourceReference !== 'string' || !sourceReference.trim()) {
       res.status(400).json({ success: false, error: 'label and sourceReference required - every requirement names its tender clause or official rule' });
@@ -755,19 +758,21 @@ function applyReadyInvariant(app: BidApplication): void {
 
   // A human marks a requirement satisfied and says with what evidence.
   applicationsRouter.post('/:id/requirements/:reqId/satisfy', async (req: Request, res: Response) => {
-    const app = await repos.applications.getById(req.auth!.tenantId, req.params.id);
+    let app = await repos.applications.getById(req.auth!.tenantId, req.params.id);
     if (!app) {
       res.status(404).json({ success: false, error: 'not_found' });
       return;
     }
+    app=applicationWithPackReview(app);
     const requirement = app.requirements.find((r) => r.id === req.params.reqId);
     if (!requirement) {
       res.status(404).json({ success: false, error: 'requirement_not_found' });
       return;
     }
     const { evidenceNote } = req.body || {};
+    if(typeof evidenceNote!=='string'||!evidenceNote.trim()){res.status(400).json({success:false,error:'evidenceNote required - record the documentary evidence or manual verification'});return;}
     requirement.status = 'satisfied';
-    requirement.evidenceNote = typeof evidenceNote === 'string' ? evidenceNote.slice(0, 500) : undefined;
+    requirement.evidenceNote = evidenceNote.trim().slice(0,500);
     delete requirement.notApplicableReason;
     applyReadyInvariant(app);
     app.updatedAt = new Date();
@@ -779,16 +784,18 @@ function applyReadyInvariant(app: BidApplication): void {
   // the reason. This is an explicit applicability decision - it resolves the
   // blocker but is reported as not_applicable, never as satisfied evidence.
   applicationsRouter.post('/:id/requirements/:reqId/not-applicable', async (req: Request, res: Response) => {
-    const app = await repos.applications.getById(req.auth!.tenantId, req.params.id);
+    let app = await repos.applications.getById(req.auth!.tenantId, req.params.id);
     if (!app) {
       res.status(404).json({ success: false, error: 'not_found' });
       return;
     }
+    app=applicationWithPackReview(app);
     const requirement = app.requirements.find((r) => r.id === req.params.reqId);
     if (!requirement) {
       res.status(404).json({ success: false, error: 'requirement_not_found' });
       return;
     }
+    if(requirement.id==='req-pack-review'){res.status(400).json({success:false,error:'The complete tender pack review cannot be marked not applicable'});return;}
     const { reason } = req.body || {};
     if (typeof reason !== 'string' || !reason.trim()) {
       res.status(400).json({ success: false, error: 'reason required - record why this requirement does not apply to this tender' });
@@ -805,11 +812,12 @@ function applyReadyInvariant(app: BidApplication): void {
 
   // The only path to 'ready': every requirement resolved - satisfied with evidence or recorded not applicable with a reason. Drafts save freely.
   applicationsRouter.post('/:id/mark-ready', async (req: Request, res: Response) => {
-    const app = await repos.applications.getById(req.auth!.tenantId, req.params.id);
+    let app = await repos.applications.getById(req.auth!.tenantId, req.params.id);
     if (!app) {
       res.status(404).json({ success: false, error: 'not_found' });
       return;
     }
+    app=applicationWithPackReview(app);
     const readiness = evaluateReadiness(app);
     if (!readiness.ready) {
       res.status(409).json({ success: false, error: 'application_incomplete', readiness });

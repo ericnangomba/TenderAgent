@@ -1,3 +1,5 @@
+import {analyseComplianceReliability} from '../utils/complianceReliability';
+import {redactPii} from '../utils/redactPii';
 /**
  * Bid-application readiness engine.
  *
@@ -50,6 +52,16 @@ export interface ReadinessReport {
 
 const RESOLVED: RequirementStatus[] = ['satisfied', 'not_applicable'];
 
+const PACK_REVIEW_ID='req-pack-review';
+function packReview():Requirement{return {id:PACK_REVIEW_ID,label:'Confirm the full official tender pack, all pages, addenda, current status and tender-specific returnables',source:{type:'tender_clause',reference:'Whole official tender pack and any controlling addenda; extraction completeness is unverified'},status:'needs_review'}}
+function isResolved(r:Requirement){return r.status==='satisfied'?Boolean(r.evidenceNote?.trim()):r.status==='not_applicable'&&r.id!==PACK_REVIEW_ID&&Boolean(r.notApplicableReason?.trim())}
+export function applicationWithPackReview(app:BidApplication):BidApplication {
+ const prior=app.requirements.some(r=>r.id===PACK_REVIEW_ID)?app.requirements:[...app.requirements,packReview()];
+ const requirements=prior.map(r=>RESOLVED.includes(r.status)&&!isResolved(r)?{...r,status:'needs_review' as const}:r);
+ const next={...app,requirements};
+ if(next.state==='ready'&&!evaluateReadiness(next).ready)next.state='draft';
+ return next;
+}
 export function evaluateReadiness(app: BidApplication): ReadinessReport {
   if (app.requirements.length === 0) {
     return {
@@ -59,11 +71,10 @@ export function evaluateReadiness(app: BidApplication): ReadinessReport {
       totalCount: 0,
     };
   }
-  const blockers = app.requirements
-    .filter((r) => !RESOLVED.includes(r.status))
-    .map((r) => ({ requirementId: r.id, label: r.label, reason: r.status }));
-  const resolvedCount = app.requirements.length - blockers.length;
-  return { ready: blockers.length === 0, blockers, resolvedCount, totalCount: app.requirements.length };
+  const effective=app.requirements.some(r=>r.id===PACK_REVIEW_ID)?app.requirements:[...app.requirements,packReview()];
+  const blockers = effective.filter(r=>!isResolved(r)).map(r=>({requirementId:r.id,label:r.label,reason:RESOLVED.includes(r.status)?'needs_review' as const:r.status}));
+  const resolvedCount=effective.length-blockers.length;
+  return {ready:blockers.length===0,blockers,resolvedCount,totalCount:effective.length};
 }
 
 /**
@@ -87,10 +98,12 @@ export function seedRequirementsForTender(input: {
   tenderRef: string;
   rawText?: string;
 }): Requirement[] {
-  const text = input.rawText || '';
+  const text = redactPii(input.rawText || '');
+  const evidence=analyseComplianceReliability(text);
+  const mandatory=(key:string)=>evidence.requirements.some(r=>r.key===key&&r.effect==='mandatory');
   const cidbMentioned = /\bCIDB\b|\b[1-9](CE|GB|EB|EP|ME|SF|SQ|SW|SB|SC|SD|SE|SH|SI|SJ|SK|SL|SM|SN|SO)\b/i.test(text);
-  const csdMentioned = /\bCSD\b|central supplier database|\bMAAA\d+/i.test(text);
-  const sarsMentioned = /\bSARS\b|\bTCS\b|tax compliance status|tax pin/i.test(text);
+  const csdMentioned = mandatory('csd');
+  const sarsMentioned = mandatory('sars');
 
   const reqs: Requirement[] = [
     {
@@ -136,5 +149,16 @@ export function seedRequirementsForTender(input: {
     });
   }
 
+  // Every new application asks for the original pack and all applicable
+  // amendments to be reviewed; this is a human checkpoint, not automatic proof.
+  reqs.push(packReview());
+  const already=new Set(['csd','sars','cidb']);const seen=new Set<string>();
+  for(const candidate of evidence.requirements){
+    if(already.has(candidate.key)||!['mandatory','conditional','technical_threshold'].includes(candidate.effect))continue;
+    const sig=candidate.key+'|'+candidate.quote;if(seen.has(sig))continue;seen.add(sig);
+    if(seen.size>80)break; // full-pack review above remains mandatory
+    const reference=[candidate.documentId,candidate.page?'p. '+candidate.page: 'page not established',candidate.quote.slice(0,220)].filter(Boolean).join(' · ');
+    reqs.push({id:'req-source-'+seen.size,label:(candidate.effect==='mandatory'?'Verify mandatory item: ':candidate.effect==='technical_threshold'?'Verify functionality threshold: ':'Confirm conditional applicability: ')+candidate.quote.slice(0,170),source:{type:'tender_clause',reference},status:'needs_review'});
+  }
   return reqs;
 }

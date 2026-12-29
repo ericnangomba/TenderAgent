@@ -40,10 +40,17 @@ test('draft saves incomplete; mark-ready blocked until every requirement satisfi
   assert.ok(readiness0.blockers.some((b: any) => b.requirementId === 'req-cidb' && b.reason === 'needs_review'));
   assert.ok(readiness0.blockers.some((b: any) => b.requirementId === 'req-csd' && b.reason === 'needs_review'));
   assert.ok(readiness0.blockers.some((b: any) => b.requirementId === 'req-sars-tcs' && b.reason === 'needs_review'));
-  // Every seeded requirement cites its official source URL.
+  // Official-rule starters cite official URLs; source-specific and full-pack
+  // review checkpoints cite the tender reference, never an invented URL.
   for (const r of created.body.application.requirements) {
-    assert.ok(r.source.url && r.source.url.startsWith('https://'), `requirement ${r.id} cites an official source URL`);
+    if(r.source.type==='official_rule')assert.ok(r.source.url&&r.source.url.startsWith('https://'));
+    else assert.ok(r.source.reference);
   }
+  assert.ok(readiness0.blockers.some((b:any)=>b.requirementId==='req-pack-review'));
+  const blankEvidence=await api(cookie,'POST',`/applications/${appId}/requirements/req-pack-review/satisfy`,{evidenceNote:'  '});
+  assert.equal(blankEvidence.status,400);
+  const skipPack=await api(cookie,'POST',`/applications/${appId}/requirements/req-pack-review/not-applicable`,{reason:'skip'});
+  assert.equal(skipPack.status,400);
 
   const blocked = await api(cookie, 'POST', `/applications/${appId}/mark-ready`);
   assert.equal(blocked.status, 409);
@@ -51,7 +58,7 @@ test('draft saves incomplete; mark-ready blocked until every requirement satisfi
   assert.ok(blocked.body.readiness.blockers.length > 0);
 
   // Satisfy everything a human would verify.
-  for (const reqId of ['req-csd', 'req-sars-tcs', 'req-cidb']) {
+  for (const reqId of ['req-csd', 'req-sars-tcs', 'req-cidb','req-pack-review']) {
     const sat = await api(cookie, 'POST', `/applications/${appId}/requirements/${reqId}/satisfy`, {
       evidenceNote: 'verified document uploaded',
     });
@@ -142,7 +149,7 @@ test('not applicable resolves a blocker only with a recorded reason, and is neve
   assert.ok(!na.body.readiness.blockers.some((b: any) => b.requirementId === 'req-csd'));
 
   // Satisfy the rest; the mix of satisfied + not_applicable reaches ready.
-  for (const reqId of ['req-sars-tcs']) {
+  for (const reqId of ['req-sars-tcs','req-pack-review']) {
     const sat = await api(cookie, 'POST', `/applications/${appId}/requirements/${reqId}/satisfy`, { evidenceNote: 'TCS PIN verified' });
     assert.equal(sat.status, 200);
   }
@@ -166,7 +173,7 @@ test('adding an open requirement to a ready application invalidates ready', asyn
     rawText: 'CSD registration and SARS TCS PIN required.',
   });
   const appId = created.body.application.id;
-  for (const reqId of ['req-csd', 'req-sars-tcs']) {
+  for (const reqId of ['req-csd', 'req-sars-tcs','req-pack-review']) {
     await api(cookie, 'POST', `/applications/${appId}/requirements/${reqId}/satisfy`, { evidenceNote: 'verified' });
   }
   const ready = await api(cookie, 'POST', `/applications/${appId}/mark-ready`);

@@ -13,7 +13,7 @@ export interface IComplianceChecklist {
 
 export interface IEvaluationCriteria {
   preferencePointsSystem: '80/20' | '90/10' | 'unknown';
-  technicalThresholdPercentage: number;
+  technicalThresholdPercentage: number | null;
   priceWeight?: number;
   specificGoalsWeight?: number;
 }
@@ -38,6 +38,7 @@ export interface ITender {
   extraRequirements?: import('../utils/extraRequirements').ExtraRequirement[];
   /** Forms, statutory documents, technical proposal and filing order read from the tender text. */
   submissionPack?: import('../utils/tenderPack').TenderPack;
+  complianceReliability?: import('../utils/complianceReliability').ComplianceReliability;
   scrapedSource?: string;
   /** Selected from the live portal feed: title, department, category and closing date come from the portal record, not guessed from text. */
   fromFeed?: boolean;

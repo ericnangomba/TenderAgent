@@ -124,7 +124,7 @@ export interface ITender extends Document {
   };
   evaluationCriteria: {
     preferencePointsSystem: '80/20' | '90/10' | 'unknown';
-    technicalThresholdPercentage: number;
+    technicalThresholdPercentage: number | null;
   };
   rawTextExcerpt?: string;
   createdAt: Date;
@@ -145,7 +145,7 @@ const TenderSchema: Schema = new Schema({
   },
   evaluationCriteria: {
     preferencePointsSystem: { type: String, enum: ['80/20', '90/10', 'unknown'], default: '80/20' },
-    technicalThresholdPercentage: { type: Number, default: 70 }
+    technicalThresholdPercentage: { type: Number, default: null }
   },
   rawTextExcerpt: { type: String },
   createdAt: { type: Date, default: Date.now }

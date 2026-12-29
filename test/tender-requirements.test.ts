@@ -81,7 +81,7 @@ test('a reading lands on the tender for the account that made it, and only that 
   const record = store.get(OCDS_KEY_PREFIX + 'FEED/1');
 
   // The account that ran the analysis gets a real verdict.
-  assert.equal(rankedFor(record, TENANT_A).verdict, 'ready', 'with every requirement on file the tender is ready');
+  assert.equal(rankedFor(record, TENANT_A).verdict, 'close', 'on-file match requires manual review');
   assert.equal(rankedFor(record, TENANT_A).gapCount, 0);
 
   // Another account is untouched by it.
@@ -135,7 +135,7 @@ test('a reading survives the next sync, still scoped to its account', async () =
   assert.ok(afterSync, 'the tender is still in the list');
   assert.equal(afterSync.requirementsByTenant[TENANT_A].extractedComplianceChecklist.csdRequired, true, 'the reading survived the sync');
   assert.equal(afterSync.extractedComplianceChecklist, undefined, 'the sync did not put a shared checklist back');
-  assert.equal(rankedFor(afterSync, TENANT_A).verdict, 'ready');
+  assert.equal(rankedFor(afterSync, TENANT_A).verdict, 'close');
   assert.equal(rankedFor(afterSync, TENANT_B).verdict, 'unchecked', 'the sync did not widen who sees it');
 });
 
@@ -148,8 +148,8 @@ test('two accounts can each keep their own reading of the same tender', async ()
   }, new Date(NOW.getTime() + 60_000));
 
   const record = store.get(OCDS_KEY_PREFIX + 'FEED/1');
-  assert.equal(rankedFor(record, TENANT_A).verdict, 'ready', 'A needs CSD, SARS and B-BBEE, and has them');
-  assert.equal(rankedFor(record, TENANT_B).verdict, 'ready', 'B needs only CSD, and has it');
+  assert.equal(rankedFor(record, TENANT_A).verdict, 'close', 'A needs CSD, SARS and B-BBEE, and has them');
+  assert.equal(rankedFor(record, TENANT_B).verdict, 'close', 'B needs only CSD, and has it');
   assert.notEqual(
     record.requirementsByTenant[TENANT_A].requirementsReadAt,
     record.requirementsByTenant[TENANT_B].requirementsReadAt,
@@ -210,7 +210,7 @@ test('one account can never displace another account\'s saved reading', async ()
   const record = store.get(OCDS_KEY_PREFIX + 'FEED/1');
   assert.deepEqual(Object.keys(record.requirementsByTenant).sort(), [TENANT_A, TENANT_B], 'each account holds one slot, however often it reads');
   assert.equal(record.requirementsByTenant[TENANT_A].requirementsReadAt, NOW.toISOString(), "A's reading is untouched");
-  assert.equal(rankedFor(record, TENANT_A).verdict, 'ready');
+  assert.equal(rankedFor(record, TENANT_A).verdict, 'close');
 });
 
 test('erasing an account takes its reading with it, here and in the stored list', async () => {
