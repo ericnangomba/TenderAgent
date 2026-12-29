@@ -152,6 +152,7 @@ export const BidReadiness: React.FC<Props> = ({ isDarkMode, signedIn, onOpenAcco
 
   const satisfy = async (reqId: string) => {
     if (!selected) return;
+    if(!(evidenceDrafts[reqId]||'').trim()){setError('Record the documentary evidence or pack review before marking this item satisfied.');return;}
     const res = await fetch(`/api/applications/${selected.id}/requirements/${reqId}/satisfy`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ evidenceNote: evidenceDrafts[reqId] || '' }),
@@ -265,7 +266,7 @@ export const BidReadiness: React.FC<Props> = ({ isDarkMode, signedIn, onOpenAcco
           </div>
           <p className={`text-xs ${sub} mb-4`}>
             {done} of {selected.requirements.length} requirements resolved (satisfied with evidence or recorded not applicable).
-            Readiness means your checklist is complete as confirmed by you - it is not an eligibility guarantee.
+            Readiness means your checklist and complete pack review are documented by you. It is not authority verification or an eligibility guarantee.
           </p>
 
           {error && (
@@ -309,22 +310,22 @@ export const BidReadiness: React.FC<Props> = ({ isDarkMode, signedIn, onOpenAcco
                     <div className="flex flex-col sm:flex-row gap-2">
                       <input
                         className={input}
-                        placeholder="Evidence note (e.g. document name and date)"
+                        placeholder={r.id==='req-pack-review'?'Record complete pack and controlling addenda review':'Evidence note (e.g. document name and date)'}
                         value={evidenceDrafts[r.id] || ''}
                         onChange={(e) => setEvidenceDrafts(prev => ({ ...prev, [r.id]: e.target.value }))}
                       />
                       <button
-                        onClick={() => satisfy(r.id)}
+                        onClick={() => satisfy(r.id)} disabled={!(evidenceDrafts[r.id]||'').trim()}
                         className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-medium whitespace-nowrap"
                       >
                         Mark satisfied
                       </button>
-                      <button
+                      {r.id!=='req-pack-review' && <button
                         onClick={() => setNaOpen(prev => ({ ...prev, [r.id]: !prev[r.id] }))}
                         className={`px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap border ${isDarkMode ? 'border-slate-700 text-slate-300 hover:bg-slate-800' : 'border-slate-300 text-slate-600 hover:bg-slate-50'}`}
                       >
                         Not applicable
-                      </button>
+                      </button>}
                     </div>
                     {naOpen[r.id] && (
                       <div className="flex flex-col sm:flex-row gap-2">

@@ -25,6 +25,8 @@ export interface ShortlistTender {
   estimatedBudget?: string;
   /** Set when the source record is a cancellation, regret, award or bidder list: never an opportunity. */
   noticeType?: string | null;
+  requirementsReviewRequired?: boolean;
+  complianceReliability?: import('../utils/complianceReliability').ComplianceReliability;
   extractedComplianceChecklist?: {
     csdRequired?: boolean;
     sarsPinRequired?: boolean;
@@ -42,7 +44,7 @@ export interface ShortlistProfile {
   csdNumber?: string;
   taxComplianceStatusPin?: string;
   /** True when a saved PIN exists but cannot be decrypted right now: the
-   *  tenant DID save one, so the requirement reads as met. */
+   *  tenant DID save one, but its validity and contents remain unverified. */
   taxComplianceStatusPinUnavailable?: boolean;
   bbbeeLevel?: number;
   coidaGoodStandingValid?: boolean;
@@ -214,8 +216,8 @@ export function rankTenderAgainstProfile(
   if (closing.getTime() <= now.getTime()) return null;
   const daysToClose = Math.max(0, sastDayNumber(closing) - sastDayNumber(now));
 
-  const requirementsKnown = Boolean(tender.extractedComplianceChecklist);
   const checklist = tender.extractedComplianceChecklist || {};
+  const requirementsKnown = Boolean(tender.complianceReliability||Object.entries(checklist).some(([k,v])=>k==='additionalDocuments'?Array.isArray(v)&&v.length>0:v===true));
   const met: string[] = [];
   const gaps: string[] = [];
   const review: string[] = [];
@@ -235,8 +237,9 @@ export function rankTenderAgainstProfile(
     'Tender requires CSD registration; profile has no CSD number on file.'
   );
 
-  const hasSarsPin = Boolean((profile.taxComplianceStatusPin || '').trim()) || Boolean(profile.taxComplianceStatusPinUnavailable);
-  check(
+  const hasSarsPin = Boolean((profile.taxComplianceStatusPin || '').trim());
+  if(checklist.sarsPinRequired&&profile.taxComplianceStatusPinUnavailable&&!hasSarsPin){applicable+=1;review.push('A SARS PIN was saved but cannot currently be read or verified. Confirm the PIN and tax status before bidding.');}
+  else check(
     checklist.sarsPinRequired,
     hasSarsPin,
     'SARS Tax Compliance Status PIN on file.',
@@ -288,7 +291,7 @@ export function rankTenderAgainstProfile(
         // say that, so this never claims the requirement is met.
         review.push(`You hold CIDB ${held} and the tender names ${tender.cidbGradingRequired}. This app does not decide whether that qualifies: verify the tender's own wording and current CIDB guidance.`);
       } else {
-        met.push(`CIDB grading ${held} meets the required ${tender.cidbGradingRequired}.`);
+        met.push(`Declared CIDB grading ${held} matches the grade/class evidence ${tender.cidbGradingRequired}; verify the current registration.`);
       }
     } else if (held) {
       gaps.push(cidbGap(tender.cidbGradingRequired, held));
@@ -297,6 +300,12 @@ export function rankTenderAgainstProfile(
     }
   }
 
+  if(checklist.csdRequired&&hasCsd)review.push('CSD number on file is not independent proof of current registration.');
+  if(checklist.sarsPinRequired&&hasSarsPin)review.push('A saved SARS PIN is not verification of current tax compliance.');
+  if(checklist.bbbeeRequired&&hasBbbee)review.push('Saved B-BBEE level is not verified proof of the tender condition or points claim.');
+  if(checklist.coidaRequired&&profile.coidaGoodStandingValid)review.push('Confirm the actual COIDA letter and its validity; a profile declaration is not evidence.');
+  if(Array.isArray(checklist.additionalDocuments)&&checklist.additionalDocuments.length)review.push('Tender-specific returnables still need evidence: '+checklist.additionalDocuments.length+' listed item(s).');
+  if(requirementsKnown)review.push('Profile matching does not verify the full official tender pack, all mandatory returnables, addenda or bidder evidence. Complete the documented application checks before treating the bid as ready.');
   let score = applicable === 0 ? 0.5 : met.length / applicable;
   const tenderProvince = (tender.province || '').toLowerCase();
   const profileProvince = (profile.province || '').toLowerCase();

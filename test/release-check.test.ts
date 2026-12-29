@@ -72,7 +72,7 @@ function digestLabels(text: string): Map<string, string> {
     const head = /^\d+\.\s+(.*)$/.exec(line);
     if (head) { current = head[1].trim(); continue; }
     if (!current) continue;
-    const verdict = /^\s{3}(Looks ready|Close, a few gaps|Has gaps|Requirements not read yet)/.exec(line);
+    const verdict = /^\s{3}(Manual review|Looks ready|Close, a few gaps|Has gaps|Requirements not read yet)/.exec(line);
     if (verdict) { labels.set(current, verdict[1]); current = null; }
   }
   return labels;
@@ -85,7 +85,7 @@ const SHORTLIST_LABEL: Record<string, string> = {
   unchecked: 'Requirements not read yet',
 };
 
-test('check 1: a known match reads Looks ready', async () => {
+test('check 1: an on-file match requires manual review', async () => {
   const t = await startTestApp({ profileFieldKey: KEY } as any);
   try {
     const a = await signup(t.baseUrl, 'rc-match@test.example');
@@ -99,7 +99,7 @@ test('check 1: a known match reads Looks ready', async () => {
     }, new Date());
 
     const [item] = await shortlist(t, a.cookie);
-    assert.equal(item.verdict, 'ready', 'a profile that meets every requirement is ready');
+    assert.equal(item.verdict, 'close', 'on-file match cannot establish document readiness');
     assert.equal(item.gapCount, 0);
     assert.ok(item.met.some((m: string) => /CSD registration on file/.test(m)));
     assert.ok(item.met.some((m: string) => /7CE/.test(m)), 'the CIDB match is stated as evidence');
@@ -138,8 +138,8 @@ test('check 2: a CIDB class mismatch never passes, and a higher grade does', asy
   assert.ok(twoGaps.gaps.some((g: string) => /different class of works/.test(g)));
 
   const higher = buildMorningShortlist([withReading], profile8CE, NOW)[0];
-  assert.equal(higher.verdict, 'ready', '8CE against 7CE is a match');
-  assert.ok(higher.met.some((m: string) => /8CE meets the required 7CE/.test(m)));
+  assert.equal(higher.verdict, 'close', '8CE against 7CE is a match');
+  assert.ok(higher.met.some((m: string) => /8CE matches the grade\/class evidence 7CE/.test(m)));
 });
 
 test('check 3: a recently closed tender is off the shortlist at the closing instant', async () => {
@@ -205,9 +205,9 @@ test('check 4: the shortlist and the morning email agree for the same account', 
     );
     for (const item of items) {
       const title = item.title.trim();
-      assert.equal(labels.get(title), SHORTLIST_LABEL[item.verdict], `${title} reads the same in the list and the email`);
+      assert.equal(labels.get(title), item.manualReview?'Manual review':SHORTLIST_LABEL[item.verdict], `${title} reads the same in the list and the email`);
     }
-    assert.equal(labels.get(read.title.trim()), 'Looks ready');
+    assert.equal(labels.get(read.title.trim()), 'Manual review');
     assert.equal(labels.get(unread.title.trim()), 'Requirements not read yet');
   } finally {
     await stopTestApp(t);
@@ -229,7 +229,7 @@ test('check 5: two accounts keep their own results', async () => {
       extractedComplianceChecklist: { csdRequired: true, sarsPinRequired: true, bbbeeRequired: true, coidaRequired: false, additionalDocuments: [] },
     }, new Date());
 
-    assert.equal((await shortlist(t, a.cookie))[0].verdict, 'ready', "A judges the tender A read");
+    assert.equal((await shortlist(t, a.cookie))[0].verdict, 'close', "A judges the tender A read");
     assert.equal((await shortlist(t, b.cookie))[0].verdict, 'unchecked', "B's list is untouched by A's analysis");
 
     t.mailSender.outbox.length = 0;
@@ -237,7 +237,7 @@ test('check 5: two accounts keep their own results', async () => {
     const toA = t.mailSender.outbox.find(m => m.to === 'rc-acct-a@test.example')!;
     const toB = t.mailSender.outbox.find(m => m.to === 'rc-acct-b@test.example')!;
     assert.ok(toA && toB);
-    assert.match(toA.text, /Looks ready/);
+    assert.match(toA.text, /Manual review/);
     assert.doesNotMatch(toA.text, /Requirements not read yet/);
     assert.match(toB.text, /Requirements not read yet/, "B's email says the tender has not been read");
     assert.doesNotMatch(toB.text, /Looks ready/);

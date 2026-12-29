@@ -254,23 +254,20 @@ export default function App() {
   const buildSelectedTender = (tender: Partial<ITender>): ITender => {
     const fullTender: ITender = {
       title: tender.title || 'South African Public Sector RFP',
-      referenceNumber: tender.referenceNumber || 'RFP-2026',
+      referenceNumber: tender.referenceNumber || '',
       issuingDepartment: tender.issuingDepartment || 'Organ of State',
-      closingDate: tender.closingDate || '2026-12-01',
+      closingDate: tender.closingDate || '',
       category: tender.category || 'ICT & Technology',
       province: tender.province || 'National',
       cidbGradingRequired: tender.cidbGradingRequired,
-      extractedComplianceChecklist: {
-        csdRequired: true,
-        sarsPinRequired: true,
-        bbbeeRequired: true,
-        coidaRequired: Boolean(tender.cidbGradingRequired),
-        additionalDocuments: ['SBD 1', 'SBD 4', 'SBD 6.1']
+      extractedComplianceChecklist: tender.extractedComplianceChecklist || {
+        csdRequired: false, sarsPinRequired: false, bbbeeRequired: false,
+        coidaRequired: false, additionalDocuments: []
       },
-      evaluationCriteria: {
-        preferencePointsSystem: '80/20',
-        technicalThresholdPercentage: 70
+      evaluationCriteria: tender.evaluationCriteria || {
+        preferencePointsSystem: 'unknown', technicalThresholdPercentage: null
       },
+      ...(tender.complianceReliability?{complianceReliability:tender.complianceReliability}:{}),
       rawTextExcerpt: tender.rawTextExcerpt || tender.title,
       createdAt: new Date().toISOString()
     };

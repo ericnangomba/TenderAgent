@@ -5,6 +5,7 @@ export interface IParsedDocumentResult {
   success: boolean;
   text: string;
   pageCount: number;
+  pageCoverage?: {totalPages:number; readablePages:number; missingOrBlankPages:number[]; pageNumbersKnown:boolean};
   titleGuess?: string;
   referenceGuess?: string;
   issuingDeptGuess?: string;
@@ -16,9 +17,10 @@ export interface IParsedDocumentResult {
  * Extracts clean, human-readable text from a PDF Buffer or Uint8Array
  */
 export async function extractTextFromPdf(data: Buffer | Uint8Array): Promise<IParsedDocumentResult> {
+  let parser: PDFParse | undefined;
   try {
     const uint8 = data instanceof Uint8Array ? data : new Uint8Array(data);
-    const parser = new PDFParse({ data: uint8 });
+    parser = new PDFParse({ data: uint8 });
     const result: any = await parser.getText();
     
     let rawText = '';
@@ -41,6 +43,12 @@ export async function extractTextFromPdf(data: Buffer | Uint8Array): Promise<IPa
       .replace(/\n{3,}/g, '\n\n')
       .trim();
 
+    const markers=[...cleanText.matchAll(/^\s*--\s*(\d+)\s+of\s+(\d+)\s*--\s*$/gm)];
+    const pageNumbersKnown=markers.length===pageCount&&markers.every((m,i)=>Number(m[1])===i+1&&Number(m[2])===pageCount);
+    let cursor=0;const readable:number[]=[];
+    for(const m of markers){const at=m.index||0;if(cleanText.slice(cursor,at).trim().length>=20)readable.push(Number(m[1]));cursor=at+m[0].length;}
+    const pageCoverage={totalPages:pageCount,readablePages:readable.length,missingOrBlankPages:Array.from({length:pageCount},(_,i)=>i+1).filter(n=>!readable.includes(n)),pageNumbersKnown};
+
     // Extract common South African tender patterns
     const refMatch = cleanText.match(/(?:TENDER|BID|REF|RFP|RFQ|CONTRACT)[\s.:#№\/-]*([A-Z0-9\/\-_.]{3,35})/i)
       || cleanText.match(/\b([A-Z]{2,6}[\s\/-]?\d{1,5}[\/-]\d{2,4}(?:-[A-Z0-9]+)?)\b/);
@@ -62,6 +70,7 @@ export async function extractTextFromPdf(data: Buffer | Uint8Array): Promise<IPa
       success: true,
       text: cleanText,
       pageCount,
+      pageCoverage,
       referenceGuess: pack.reference || (looseRef && /\d/.test(looseRef) ? looseRef : undefined),
       issuingDeptGuess: pack.issuer || (deptMatch ? (deptMatch[1] || deptMatch[0]).trim() : undefined),
       closingDateGuess: dateMatch ? dateMatch[1].trim() : undefined,
@@ -75,7 +84,7 @@ export async function extractTextFromPdf(data: Buffer | Uint8Array): Promise<IPa
       pageCount: 0,
       error: err.message || 'Failed to extract text from PDF file'
     };
-  }
+  } finally { try { await parser?.destroy(); } catch {} }
 }
 
 /**

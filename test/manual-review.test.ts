@@ -67,10 +67,10 @@ test('a 30% subcontracting condition is manual review, never green', () => {
   assert.match(item.review.join(' '), /30% subcontracting/i);
 });
 
-test('every check met and nothing outstanding is still ready', () => {
+test('on-file checks never establish verified readiness', () => {
   const item = rank(tender());
-  assert.equal(item.verdict, 'ready');
-  assert.deepEqual(item.review, []);
+  assert.equal(item.verdict, 'close');
+  assert.ok(item.review.length>0); assert.equal(item.manualReview,true);
 });
 
 test('a stated CIDB grading the app cannot read never passes as "no requirement"', () => {
@@ -91,10 +91,10 @@ test('a match that only works through the PE uplift asks for confirmation', () =
   assert.equal(item.met.some(m => /meets the required/i.test(m)), false, 'an uplift match is not claimed as met');
 });
 
-test('a PE contractor holding the named grade is a plain match, not a review', () => {
+test('a PE contractor holding the named grade is a profile match awaiting evidence review', () => {
   const item = rank(tender({ cidbGradingRequired: '7CE (or 6CE PE)' }), { ...PROFILE, cidbGrading: '6CE PE' });
-  assert.equal(item.verdict, 'ready');
-  assert.deepEqual(item.review, []);
+  assert.equal(item.verdict, 'close');
+  assert.ok(item.review.length>0); assert.equal(item.manualReview,true);
 });
 
 test('a real gap keeps its own verdict and still lists what to check', () => {

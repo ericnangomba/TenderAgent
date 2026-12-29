@@ -1,4 +1,4 @@
-import { preserveCidbEvidence } from '../utils/cidbGradeText';
+import { analyseComplianceReliability, explicitClosingDate } from '../utils/complianceReliability';
 import { detectCidbGrade, detectPointsSystem } from '../utils/extraRequirements';
 import { DOCUMENT_REDACTION_NOTICE } from '../utils/privacyCopy';
 import * as Sentry from '@sentry/node';
@@ -8,7 +8,6 @@ import { redactPii } from '../utils/redactPii';
 import { analyseTenderPack } from '../utils/tenderPack';
 import { ISentrySpanRecord, IBidResponseSkeleton, IUserProfile, IOpenLlmConfig } from '../types/tender';
 import { generateBidResponseSkeleton } from '../utils/skeletonGenerator';
-import { findSourceClauses } from '../utils/sourceClauses';
 import { findExtraRequirements } from '../utils/extraRequirements';
 import { isRawPdfString, parseRawPdfString } from '../services/documentParser';
 
@@ -141,7 +140,7 @@ Output strictly a valid JSON object with NO markdown code fences and NO explanat
   },
 Set each checklist boolean true ONLY when the tender text itself lists that item as a requirement; otherwise false. Never infer a statutory obligation that the text does not state.
   "points": "80/20" or "90/10" exactly as stated in the text, or null if the text does not state the preference-point system,
-  "technicalThreshold": 75
+  "technicalThreshold": null
 }
 
 Document Text:
@@ -427,7 +426,7 @@ ${rawText.slice(0, 10000)}`;
         ]
       },
       points: points || null,
-      technicalThreshold: 70
+      technicalThreshold: null
     },
     modelUsed: 'Rule-based procurement preview (no language model)',
     failoverOccurred: config.provider !== 'statutory',
@@ -486,7 +485,7 @@ export async function executeRfpPipeline({
     const pdfSpan = createSpan('PDF Stream Text Extraction', 'agent.pipeline', 'Extract readable text from PDF binary');
     try {
       const parsed = await parseRawPdfString(rawText);
-      if (parsed.success && parsed.text) {
+      if (parsed.success && parsed.text && parsed.text.replace(/^\s*--\s*\d+\s+of\s+\d+\s*--\s*$/gm,'').trim().length>=40) {
         workingText = parsed.text;
         finalizeSpan(pdfSpan, 'success', { pageCount: parsed.pageCount, extractedChars: workingText.length });
         addTrace(`[PDF Engine] Decoded ${parsed.pageCount} PDF pages (${workingText.length} characters) successfully.`);
@@ -495,10 +494,11 @@ export async function executeRfpPipeline({
         }
       } else {
         finalizeSpan(pdfSpan, 'failed', { error: parsed.error });
-        addTrace(`[PDF Engine] Fallback: using raw text (${parsed.error}).`);
+        throw new Error('No reliable extracted text from this PDF; use the document reader or inspect the original scan.');
       }
     } catch (e: any) {
       finalizeSpan(pdfSpan, 'failed', { error: e.message });
+      throw new Error('No reliable extracted text from this PDF; use the document reader or inspect the original scan.');
     }
   }
 
@@ -540,55 +540,71 @@ export async function executeRfpPipeline({
     throw error;
   }
 
+  // The model sees a bounded excerpt for metadata only. Compliance evidence is
+  // extracted independently from the FULL provided text, for every engine.
+  const reliability = analyseComplianceReliability(sanitizedText);
+  const mandatory=(key:string)=>reliability.requirements.some(r=>r.key===key&&r.effect==='mandatory');
+  addTrace(`[Compliance Evidence] Scanned all ${sanitizedText.length} provided characters; model context (when used) is metadata-only and capped at 10,000 characters. Official pack completeness remains unverified.`);
   const sourceCidb = detectCidbGrade(sanitizedText);
-  extractedData.cidbGrading = preserveCidbEvidence(sourceCidb, extractedData.cidbGrading);
+  extractedData.cidbGrading = sourceCidb;
 
   // Statutory Compliance Check Step
   const complianceSpan = createSpan('South African Regulatory Checklist Evaluation', 'compliance.evaluate', 'Validating CSD, SARS, B-BBEE, CIDB, COIDA');
   addTrace(`[Compliance Engine] Returnables found in the tender text: CSD (${extractedData.checklist?.csd ? 'listed' : 'not found in text'}), SARS PIN (${extractedData.checklist?.sars ? 'listed' : 'not found in text'}), B-BBEE (${extractedData.checklist?.bbbee ? 'listed' : 'not found in text'}), CIDB (${extractedData.cidbGrading || 'not found in text'}). Confirm against the tender's own returnables list.`);
   await new Promise(r => setTimeout(r, 40));
   finalizeSpan(complianceSpan, 'success', {
-    csdRequired: extractedData.checklist?.csd ?? false,
-    sarsRequired: extractedData.checklist?.sars ?? false,
-    bbbeeRequired: extractedData.checklist?.bbbee ?? false,
+    csdRequired: mandatory('csd'),
+    sarsRequired: mandatory('sars'),
+    bbbeeRequired: mandatory('bbbee'),
     cidbGrading: extractedData.cidbGrading || null
   });
 
   // Private analysis is response-only. Never write its fields or excerpt to
   // Mongo or the shared process Map, even when a Mongo connection is open.
   const pack = analyseTenderPack(sanitizedText);
+  const dateEvidence=explicitClosingDate(sanitizedText);
+  const groundedClosingDate=!dateEvidence.conflict&&!reliability.possibleAddendum&&!reliability.possibleCancellation?dateEvidence.date:null;
+  if(!groundedClosingDate){pack.closing=undefined;reliability.unknowns.push(dateEvidence.conflict?'Conflicting explicit closing dates; verify the controlling date':'No single controlling closing date confirmed');}
+  pack.technical.threshold=reliability.technicalThresholdPercentage===null?undefined:'at least '+reliability.technicalThresholdPercentage+'%';
   // The rule-based reader guesses titles and issuers from loose lines; the labelled
   // cover-page fields in the pack are more reliable, so they win when present.
   const ruleBased = extractedData.title === undefined || /rule-based/i.test(modelUsedName || '');
+  const pointsSource=detectPointsSystem(sanitizedText);
+  const systemMatch=sanitizedText.match(/\b(80\s*\/\s*20|90\s*\/\s*10)\b\)?\s+(?:preference\s+)?(?:point[s]?\s+)?system\s+appl(?:ies|icable)/i);
+  const groundedPoints=reliability.possibleAddendum||reliability.possibleCancellation?null:pointsSource.basis==='stated'?pointsSource.system:systemMatch&&pointsSource.system?pointsSource.system:null;
+  // Keep legacy document candidates for the draft tools, but do not let their
+  // metadata or model flags assert mandatory eligibility. Source evidence is
+  // the authoritative classification for this reliability phase.
   const tenderDoc = {
     title: (ruleBased && pack.title) || extractedData.title || 'South African Public Sector RFP',
     referenceNumber: (ruleBased && pack.reference && (!extractedData.referenceNumber || extractedData.referenceNumber === referenceId) ? pack.reference : '') || extractedData.referenceNumber || referenceId,
     issuingDepartment: (ruleBased && pack.issuer && (!extractedData.issuingDepartment || /^Organ of State/i.test(extractedData.issuingDepartment) || !sanitizedText.slice(0, 4000).includes(extractedData.issuingDepartment)) ? pack.issuer : '') || extractedData.issuingDepartment || 'Organ of State',
     submissionPack: pack,
-    ...(extractedData.closingDate && !isNaN(Date.parse(extractedData.closingDate))
-      ? { closingDate: new Date(extractedData.closingDate) } : {}),
+    complianceReliability: reliability,
+    ...(groundedClosingDate ? { closingDate: new Date(groundedClosingDate) } : {}),
     cidbGradingRequired: extractedData.cidbGrading,
     estimatedBudget: extractedData.estimatedBudget || 'Not Specified',
     province: extractedData.province || 'National / South Africa',
     category: extractedData.category || 'ICT & Technology',
     extractedComplianceChecklist: {
-      csdRequired: extractedData.checklist?.csd ?? false,
-      sarsPinRequired: extractedData.checklist?.sars ?? false,
-      bbbeeRequired: extractedData.checklist?.bbbee ?? false,
-      coidaRequired: extractedData.checklist?.coida ?? false,
-      compulsoryBriefing: extractedData.checklist?.compulsoryBriefing ?? false,
-      subcontracting30Percent: extractedData.checklist?.subcontracting30Percent ?? false,
-      additionalDocuments: extractedData.checklist?.additionalDocuments || []
+      csdRequired: mandatory('csd'),
+      sarsPinRequired: mandatory('sars'),
+      bbbeeRequired: mandatory('bbbee'),
+      coidaRequired: mandatory('coida'),
+      compulsoryBriefing: mandatory('briefing'),
+      subcontracting30Percent: reliability.requirements.some(r=>r.key==='subcontracting'&&r.effect==='mandatory'&&/30\s*%/.test(r.quote)),
+      additionalDocuments: reliability.requirements.filter(r=>r.effect==='mandatory'&& !['csd','sars','bbbee','briefing','subcontracting'].includes(r.key)).map(r=>r.quote.slice(0,240)).filter((x,i,a)=>a.indexOf(x)===i)
     },
     evaluationCriteria: {
-      preferencePointsSystem: extractedData.points === '80/20' || extractedData.points === '90/10' ? extractedData.points : 'unknown',
-      technicalThresholdPercentage: extractedData.technicalThreshold || 70,
-      ...(extractedData.points === '90/10' ? { priceWeight: 90, specificGoalsWeight: 10 }
-        : extractedData.points === '80/20' ? { priceWeight: 80, specificGoalsWeight: 20 } : {})
+      preferencePointsSystem: groundedPoints || 'unknown',
+      technicalThresholdPercentage: reliability.technicalThresholdPercentage,
+      ...(groundedPoints === '90/10' ? { priceWeight: 90, specificGoalsWeight: 10 }
+        : groundedPoints === '80/20' ? { priceWeight: 80, specificGoalsWeight: 20 } : {})
     },
     rawTextExcerpt: sanitizedText.slice(0, 2000),
     // Verbatim passages (from the redacted text) behind each reported requirement.
-    sourceClauses: findSourceClauses(sanitizedText),
+    sourceClauses: Object.fromEntries(reliability.requirements.filter(r=>r.effect==='mandatory'||r.effect==='conditional').filter(r=>['csd','sars','bbbee','coida','cidb','briefing','subcontracting','sbd1','sbd4','sbd61','cipc','identity'].includes(r.key)).reverse().map(r=>[r.key,{clause:r.quote,...(r.page?{page:r.page}:{})}])),
+
     extraRequirements: findExtraRequirements(sanitizedText),
     createdAt: new Date()
   };
